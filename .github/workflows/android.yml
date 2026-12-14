@@ -19,6 +19,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
       - name: Install Android SDK components
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Check release tag
@@ -53,6 +54,13 @@ jobs:
         with:
           name: unsigned-apk
           path: unsigned
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install signing tools
+        run: sdkmanager "build-tools;35.0.0"
       - name: Sign and verify APK
         env:
           NOTES_KEYSTORE_B64: ${{ secrets.NOTES_KEYSTORE_B64 }}
@@ -65,7 +73,6 @@ jobs:
           key="$RUNNER_TEMP/notes-release.p12"
           trap 'rm -f "$key"' EXIT
           printf '%s' "$NOTES_KEYSTORE_B64" | base64 -d > "$key"
-          sdkmanager "build-tools;35.0.0"
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/zipalign" -p -f 4 unsigned/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
           mkdir -p dist
