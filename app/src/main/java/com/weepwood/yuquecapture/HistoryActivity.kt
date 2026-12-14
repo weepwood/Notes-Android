@@ -206,6 +206,8 @@ class HistoryActivity : Activity() {
         val pattern = when(date) { today -> "'今天' HH:mm"; today.minusDays(1) -> "'昨天' HH:mm"; else -> "yyyy-MM-dd HH:mm" }
         return time.format(DateTimeFormatter.ofPattern(pattern))
     }
+    private data class RowViews(val body: TextView, val footer: TextView)
+
     private inner class FeedAdapter : BaseAdapter() {
         var rows = emptyList<FeedRow>()
         override fun getCount() = rows.size
@@ -232,10 +234,9 @@ class HistoryActivity : Activity() {
                 card.addView(body,LinearLayout.LayoutParams(-1,-2))
                 card.addView(footer,LinearLayout.LayoutParams(-1,-2))
                 addView(card,LinearLayout.LayoutParams(-1,-2))
-                tag = Pair(body,footer)
+                tag = RowViews(body,footer)
             }
-            @Suppress("UNCHECKED_CAST")
-            val (body,footer) = outer.tag as Pair<TextView,TextView>
+            val (body,footer) = outer.tag as RowViews
             val row = getItem(position)
             body.text = row.body
             footer.text = listOf(time(row.created),row.status).filter { it.isNotBlank() }.joinToString(" · ")
