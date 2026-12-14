@@ -53,4 +53,42 @@ class SyncDrainTest {
         SyncDrain.run(q,{error("unexpected upload")},{true},20)
         assertEquals("pending",q.rows["a"]?.state)
     }
+    @Test fun stopAfterClaimReleasesOnlyTheUnsentNote() {
+        val q = Queue("a")
+        var calls = 0
+        SyncDrain.run(q, { calls++; UploadResult(UploadState.SENT, 7) },
+            { q.rows["a"]?.state == "sending" }, 20)
+        assertEquals(0, calls)
+        assertEquals("pending", q.rows["a"]?.state)
+        SyncDrain.run(q, { calls++; UploadResult(UploadState.SENT, 7) }, { false }, 20)
+        assertEquals(1, calls)
+        assertEquals("sent", q.rows["a"]?.state)
+    }
+
+    @Test fun stopDuringUploadNeverRequeuesClaim() {
+        for (result in listOf(UploadResult(UploadState.SENT, 7), SyncPolicy.classify(503))) {
+            val q = Queue("a", "b")
+            var stopped = false
+            SyncDrain.run(q, { stopped = true; result }, { stopped }, 20)
+            assertEquals(if (result.id != null) "sent" else "uncertain", q.rows["a"]?.state)
+            assertEquals("pending", q.rows["b"]?.state)
+        }
+    }
+
+    @Test fun impossibleSuccessNeverCommitsAnInvalidIdentityOrReposts() {
+        for (result in listOf(UploadResult(UploadState.SENT), UploadResult(UploadState.SENT, 0),
+            UploadResult(UploadState.SENT, -1), UploadResult(UploadState.SENT, 7, receiptId = 8))) {
+            val q = Queue("a", "b")
+            var calls = 0
+            assertEquals(DrainOutcome.MORE, SyncDrain.run(q, { calls++; result }, { false }, 20))
+            val first = q.rows.getValue("a")
+            assertEquals("uncertain", first.state)
+            assertNull(first.remoteId)
+            assertNull(first.receiptId)
+            assertEquals(if (result.receiptId == null) UploadDiagnostic.MISSING_ID else
+                UploadDiagnostic.CONFLICTING_RECEIPT, first.diagnostic)
+            SyncDrain.run(q, { assertEquals("b", it); calls++; UploadResult(UploadState.SENT, 9) }, { false }, 20)
+            assertEquals(2, calls)
+        }
+    }
 }

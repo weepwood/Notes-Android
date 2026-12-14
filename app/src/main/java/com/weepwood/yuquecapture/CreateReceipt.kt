@@ -5,12 +5,7 @@ import java.net.URI
 
 /** Only allowlisted response fields and types are recorded; never record values or raw JSON. */
 internal object CreateReceipt {
-    fun id(value: Any?): Long? = when(value) {
-        is Int -> value.toLong()
-        is Long -> value
-        is String -> value.takeIf { it.matches(Regex("[1-9][0-9]{0,18}")) }?.toLongOrNull()
-        else -> null
-    }?.takeIf { it > 0 }
+    fun id(value: Any?): Long? = strictRemoteId(value)
     fun slug(value: Any?): String? = (value as? String)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
     fun urlSlug(value: Any?): String? = runCatching {
         val uri=URI(value as? String ?: return null)

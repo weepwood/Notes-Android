@@ -56,7 +56,7 @@ class HistoryActivity : Activity() {
     private var pullTriggered = false
     private var resetToTop = false
     private var failedPage = false
-    private var pullPreviousStatus = ""
+    private var feedStatus = ""
     private var refreshQueued = false
     private var captureSheet: CaptureSheet? = null
     private var restoreCapture = false
@@ -78,9 +78,10 @@ class HistoryActivity : Activity() {
             setPadding(dp(20),dp(8),dp(12),dp(8))
         }
         header.addView(TextView(this).apply {
+            isAccessibilityHeading = true; minimumHeight = dp(NotesDesign.TOUCH)
             text = "小记"; textSize = 27f; setTextColor(mainColor); gravity = Gravity.CENTER_VERTICAL
             setTypeface(null,Typeface.BOLD)
-        },LinearLayout.LayoutParams(0,dp(48),1f).apply { gravity = Gravity.CENTER_VERTICAL })
+        },LinearLayout.LayoutParams(0,-2,1f).apply { gravity = Gravity.CENTER_VERTICAL })
         val menu = ImageButton(this).apply {
             setImageResource(R.drawable.ic_more); setColorFilter(mainColor)
             contentDescription = "更多选项"
@@ -103,6 +104,7 @@ class HistoryActivity : Activity() {
         header.addView(menu,LinearLayout.LayoutParams(dp(48),dp(48)))
         column.addView(header,LinearLayout.LayoutParams(-1,-2))
         status = TextView(this).apply {
+            minimumHeight = dp(NotesDesign.TOUCH)
             textSize = 13f; setTextColor(mutedColor); gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20),0,dp(20),dp(6)); visibility = View.GONE
             setOnClickListener { if(!loading) { if(failedPage) loadPage() else refresh() } }
@@ -127,21 +129,19 @@ class HistoryActivity : Activity() {
                 MotionEvent.ACTION_DOWN -> {
                     dragX = event.x; dragY = event.y
                     pullEligible = !list.canScrollVertically(-1) && !loading
-                    pullTriggered = false
-                    pullPreviousStatus = status.text.toString()
+                    setPullReady(false)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dy = event.y - dragY
                     val dx = abs(event.x - dragX)
                     if (dx > ViewConfiguration.get(this).scaledTouchSlop && dx > abs(dy)) pullEligible = false
-                    if (pullEligible && dy > dp(72) && dy > dx * 1.5f && !list.canScrollVertically(-1)) {
-                        pullTriggered = true
-                        message("松开刷新")
-                    } else if (pullTriggered) { pullTriggered = false; message(pullPreviousStatus) }
+                    val ready = pullEligible && !loading && dy > dp(72) && dy > dx * 1.5f && !list.canScrollVertically(-1)
+                    setPullReady(ready)
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (pullTriggered && !loading) {
-                        pullTriggered = false
+                    val shouldRefresh = pullTriggered && !loading
+                    setPullReady(false)
+                    if (shouldRefresh) {
                         pullEligible = false
                         val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
                         list.onTouchEvent(cancel)
@@ -151,8 +151,7 @@ class HistoryActivity : Activity() {
                     }
                 }
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (pullTriggered) message(pullPreviousStatus)
-                    pullTriggered = false
+                    setPullReady(false)
                     pullEligible = false
                 }
             }
@@ -244,7 +243,18 @@ class HistoryActivity : Activity() {
     }
     private fun ripple(color: Int, radius: Int) = RippleDrawable(
         ColorStateList.valueOf(0x22000000),rounded(color,radius),rounded(Color.WHITE,radius))
+    private fun setPullReady(ready: Boolean) {
+        if (ready == pullTriggered) return
+        pullTriggered = ready
+        renderStatus()
+    }
     private fun message(text: String) {
+        feedStatus = text
+        renderStatus()
+    }
+    private fun renderStatus() {
+        // The temporary gesture hint must not overwrite a concurrent feed result.
+        val text = if (pullTriggered && !loading) "松开刷新" else feedStatus
         status.text = text; status.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
     }
     private fun render() {
@@ -396,8 +406,9 @@ class HistoryActivity : Activity() {
         }
         val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         heading.addView(TextView(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(NotesDesign.TOUCH)
             text = "小记详情"; textSize = 20f; setTypeface(null,Typeface.BOLD); setTextColor(mainColor)
-        },LinearLayout.LayoutParams(0,dp(44),1f).apply { gravity = Gravity.CENTER_VERTICAL })
+        },LinearLayout.LayoutParams(0,-2,1f).apply { gravity = Gravity.CENTER_VERTICAL })
         val close = ImageButton(this).apply {
             contentDescription = "关闭"
             setImageResource(R.drawable.ic_close)
@@ -442,7 +453,7 @@ class HistoryActivity : Activity() {
             content.addView(designAction("核对同步结果",true) {
                 dialog.dismiss()
                 startActivity(Intent(this,ReconcileActivity::class.java).putExtra("local_id",id))
-            },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin = dp(16) })
+            },actionBlock())
         }
         val actions=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
         val copy = designAction("复制正文",false) {
@@ -452,20 +463,20 @@ class HistoryActivity : Activity() {
             getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
             dialog.dismiss()
         }
-        actions.addView(copy,LinearLayout.LayoutParams(0,dp(48),1f))
+        actions.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
         if(row.localId!=null && row.localState!=null && canRemoveLocal(row.localState)) {
             actions.addView(designAction("移除本地",false) {
                 confirmLocalRemoval(row.localId,row.localState) { dialog.dismiss(); reloadLocal() }
             }.apply { setTextColor(if(dark) 0xffffa8a0.toInt() else 0xffad332d.toInt()) },
-                LinearLayout.LayoutParams(0,dp(48),1f).apply { marginStart=dp(8) })
+                LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=dp(NotesDesign.ACTION_GAP) })
         } else if(row.cloudId!=null) {
             actions.addView(designAction("去语雀管理",false) {
                 dialog.dismiss()
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.yuque.com/dashboard/notes"))) }
                     .onFailure { Toast.makeText(this,"无法打开语雀",Toast.LENGTH_SHORT).show() }
-            },LinearLayout.LayoutParams(0,dp(48),1f).apply { marginStart=dp(8) })
+            },LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=dp(NotesDesign.ACTION_GAP) })
         }
-        content.addView(actions,LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin = dp(16) })
+        content.addView(actions,actionBlock())
         dialog.setContentView(content)
         dialog.setCanceledOnTouchOutside(true)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))

@@ -16,8 +16,14 @@ internal object SyncDrain {
             if(queue.queuePaused()) return DrainOutcome.DONE
             val note = queue.next() ?: return DrainOutcome.DONE
             if(!queue.transition(note.id,"pending","sending")) continue
+            // The worker may stop while SQLite claims this row. Only before invoking
+            // upload do we know that returning it to pending cannot repeat a POST.
+            if (stopped()) {
+                check(queue.transition(note.id, "sending", "pending"))
+                return DrainOutcome.DONE
+            }
             // Even a thrown transport exception has an unknown server outcome.
-            val result = try { upload(note.body) } catch (_: Exception) { UploadResult(UploadState.UNCERTAIN,diagnostic=UploadDiagnostic.RESPONSE_LOST) }
+            val result = try { checkedReceipt(upload(note.body)) } catch (_: Exception) { UploadResult(UploadState.UNCERTAIN,diagnostic=UploadDiagnostic.RESPONSE_LOST) }
             val next = when(result.state) {
                 UploadState.SENT -> "sent"
                 UploadState.BLOCKED -> "blocked"
@@ -30,5 +36,17 @@ internal object SyncDrain {
                 return if(!stopped() && queue.hasPending()) DrainOutcome.MORE else DrainOutcome.DONE
         }
         return if(!stopped() && queue.hasPending()) DrainOutcome.MORE else DrainOutcome.DONE
+    }
+
+    // Never commit an impossible success, even if a future transport adapter emits one.
+    private fun checkedReceipt(result: UploadResult): UploadResult {
+        if (result.state != UploadState.SENT) return result
+        val reason = when {
+            result.id == null || result.id <= 0 -> UploadDiagnostic.MISSING_ID
+            result.receiptId != null && result.receiptId != result.id -> UploadDiagnostic.CONFLICTING_RECEIPT
+            else -> return result
+        }
+        return UploadResult(UploadState.UNCERTAIN, httpCode = result.httpCode,
+            diagnostic = reason, responseShape = result.responseShape)
     }
 }

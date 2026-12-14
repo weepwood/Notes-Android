@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.graphics.Typeface
-import android.view.Gravity
 import android.widget.*
 import android.view.View
 import java.time.Instant
@@ -31,37 +30,41 @@ class ReconcileActivity : Activity() {
     private fun card(title: String, body: String, footer: String): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = designRounded(palette.card)
-        setPadding(dp(16),dp(16),dp(16),dp(16))
-        addView(label(title,15f).apply { setTypeface(null,Typeface.BOLD) })
+        val padding=dp(NotesDesign.CARD_PADDING)
+        setPadding(padding,padding,padding,padding)
+        addView(label(title,16f).apply { setTypeface(null,Typeface.BOLD) })
         addView(label(body,16f).apply {
             maxLines=6; ellipsize=android.text.TextUtils.TruncateAt.END
             setPadding(0,dp(8),0,dp(8))
         })
-        addView(label(footer,12f,true))
+        addView(label(footer,13f,true))
     }
     private fun append(view: View) {
+        if(view.isClickable) {
+            view.isFocusable=true
+            view.background=designRipple(palette.card)
+        }
         list.addView(view,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(12) })
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(palette.background) }
         setContentView(root); insets(root,0)
-        val header=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(8),dp(8),dp(12),dp(8)) }
-        header.addView(ImageButton(this).apply {
-            contentDescription="返回"; setImageResource(R.drawable.ic_back); setColorFilter(palette.text)
-            background=designRipple(android.graphics.Color.TRANSPARENT,24); setOnClickListener { finish() }
-        },LinearLayout.LayoutParams(dp(48),dp(48)))
-        header.addView(label(if(removedMode) "已移除的本地记录" else "核对同步结果",24f).apply { setTypeface(null,Typeface.BOLD) },LinearLayout.LayoutParams(0,-2,1f))
-        root.addView(header)
-        val content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),0,dp(12),dp(16)) }
+        root.addView(pageHeader(if(removedMode) "已移除的本地记录" else "核对同步结果"))
+        val content=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            val margin=dp(NotesDesign.PAGE_MARGIN)
+            setPadding(margin,0,margin,dp(24))
+        }
         root.addView(ScrollView(this).apply { addView(content) },LinearLayout.LayoutParams(-1,0,1f))
         status=label("正在读取本地记录…",14f,true)
+        status.setPadding(dp(4),dp(4),dp(4),0)
         content.addView(status)
         list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(0,dp(12),0,0) }
         content.addView(list)
         more=designAction("加载下一页",false) { loadPage() }
         more.visibility=View.GONE
-        content.addView(more,LinearLayout.LayoutParams(-1,dp(48)))
+        content.addView(more,LinearLayout.LayoutParams(-1,-2))
         val id=intent.getStringExtra("local_id")
         if(id==null) {
             showUnresolved()
@@ -76,7 +79,7 @@ class ReconcileActivity : Activity() {
                 append(card("本地待核对",note.body,time(note.created)).apply {
                     addView(designAction("移除本地记录",false) {
                         confirmLocalRemoval(note.id,note.state) { finish() }
-                    },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(8) })
+                    },actionBlock())
                 })
                 status.text=diagnosticLabel(note.diagnostic,note.failureCode)+(note.responseShape?.let { "\n响应结构：$it" } ?: "")+"\n请从语雀选择已经存在的对应小记。相似正文仅供参考；找不到不代表上传失败。"
                 if(note.receiptId!=null) lookupReceipt(note.receiptId) else loadPage()
@@ -104,10 +107,10 @@ class ReconcileActivity : Activity() {
                             addView(designAction("查看完整正文",false) {
                                 AlertDialog.Builder(this@ReconcileActivity).setTitle(reason).setMessage(note.body)
                                     .setPositiveButton("关闭",null).show()
-                            },LinearLayout.LayoutParams(-1,dp(48)))
+                            },actionBlock())
                             if(canRemoveLocal(note.state)) addView(designAction("停止跟踪此本地记录",false) {
                                 confirmLocalRemoval(note.id,note.state) { showUnresolved() }
-                            },LinearLayout.LayoutParams(-1,dp(48)))
+                            },actionBlock())
                         })
                     } else append(card("待核对",note.body,time(note.created)+" · "+diagnosticLabel(note.diagnostic,note.failureCode)).apply {
                         setOnClickListener {

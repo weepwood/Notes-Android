@@ -10,7 +10,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
-import android.view.inputmethod.InputMethodManager
 import android.text.InputType
 import android.widget.*
 
@@ -21,7 +20,7 @@ internal class CaptureSheet(
     private val onClosed: () -> Unit
 ) : Dialog(host) {
     private lateinit var controller: CaptureController
-    private lateinit var editor: EditText
+    private val session = SheetWindowSession()
 
     override fun onCreate(state: android.os.Bundle?) {
         super.onCreate(state)
@@ -45,23 +44,55 @@ internal class CaptureSheet(
             setPadding(d(16),d(8),d(16),d(12))
         }
         val handle = FrameLayout(host).apply {
-            contentDescription = "下滑关闭编辑窗口，保留草稿"
+            // The separate 48dp close button is the keyboard / TalkBack equivalent.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             val bar = View(host).apply { background = host.designRounded(palette.muted,3); alpha = .45f }
             addView(bar,FrameLayout.LayoutParams(d(32),d(4),Gravity.CENTER))
-            var start = 0f
-            setOnTouchListener { v,e ->
-                when(e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { start=e.rawY; true }
-                    MotionEvent.ACTION_UP -> {
-                        if(e.rawY-start>d(48)) dismiss() else v.performClick()
-                        true
+            val slop = android.view.ViewConfiguration.get(host).scaledTouchSlop.toFloat()
+            val drag = SheetDrag(slop,d(48).toFloat())
+            var offset = 0f
+            fun settle() {
+                panel.animate().cancel()
+                if (!android.animation.ValueAnimator.areAnimatorsEnabled()) panel.translationY = 0f
+                else if (panel.translationY != 0f) panel.animate().translationY(0f)
+                    .setDuration(160L).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            }
+            var tracking = false
+            var downX = 0f
+            var downY = 0f
+            var tap = false
+            fun withinSlop(x: Float, y: Float) = kotlin.math.abs(x - downX) <= slop && kotlin.math.abs(y - downY) <= slop
+            setOnTouchListener { view, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        panel.animate().cancel()
+                        offset = panel.translationY
+                        downX = e.rawX; downY = e.rawY
+                        drag.start(downX,downY)
+                        tap = true
+                        tracking = true
                     }
-                    MotionEvent.ACTION_MOVE,MotionEvent.ACTION_CANCEL -> true
-                    else -> false
+                    MotionEvent.ACTION_MOVE -> if (tracking) {
+                        tap = tap && withinSlop(e.rawX,e.rawY)
+                        panel.translationY = (offset + drag.move(e.rawX,e.rawY)).coerceAtMost(panel.height.toFloat())
+                    }
+                    MotionEvent.ACTION_UP -> if (tracking) {
+                        tracking = false
+                        if (drag.finish(e.rawX,e.rawY)) dismiss() else {
+                            settle()
+                            if (tap && withinSlop(e.rawX,e.rawY)) view.performClick()
+                        }
+                    }
+                    MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                        tracking = false
+                        drag.cancel()
+                        settle()
+                    }
                 }
+                true
             }
         }
-        panel.addView(handle,LinearLayout.LayoutParams(-1,d(20)))
+        panel.addView(handle,LinearLayout.LayoutParams(-1,d(32)))
         val header = LinearLayout(host).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(TextView(host).apply {
             text = "新建小记"; textSize=20f; setTypeface(null,Typeface.BOLD); setTextColor(palette.text)
@@ -73,7 +104,7 @@ internal class CaptureSheet(
             setOnClickListener { dismiss() }
         },LinearLayout.LayoutParams(d(48),d(48)))
         panel.addView(header)
-        editor=EditText(host).apply {
+        val editor=EditText(host).apply {
             id=R.id.editor
             hint="记录此刻的想法…"; textSize=16f
             gravity=Gravity.TOP or Gravity.START
@@ -100,30 +131,32 @@ internal class CaptureSheet(
             setDimAmount(.28f)
             setGravity(Gravity.BOTTOM)
             setLayout(-1,-2)
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-            setWindowAnimations(R.style.NotesSheetAnimation)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            // IME resize owns vertical motion; avoid adding another full-height slide.
+            setWindowAnimations(if (android.animation.ValueAnimator.areAnimatorsEnabled()) R.style.NotesSheetAnimation else 0)
         }
         controller=CaptureController(host,editor,save,status,{ dismiss() },onSaved)
-        setOnDismissListener {
-            controller.deactivate()
-            host.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(editor.windowToken,0)
-            onClosed()
-        }
     }
 
     override fun onStart() {
         super.onStart()
         window?.setLayout(-1,-2)
+        session.start()
         controller.activate()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if(hasFocus && ::controller.isInitialized) controller.focus()
+        if (hasFocus && session.takeFocus()) controller.focus()
     }
 
     override fun onStop() {
-        if(::controller.isInitialized) controller.deactivate()
+        // Dialog dispatches OnDismiss asynchronously. A late callback could clear a
+        // freshly reopened sheet or hide its keyboard. Let Android detach the IME.
+        if (session.stop()) {
+            controller.deactivate()
+            onClosed()
+        }
         super.onStop()
     }
 }
