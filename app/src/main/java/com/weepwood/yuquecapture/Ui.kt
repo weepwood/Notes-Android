@@ -34,6 +34,8 @@ internal object NotesDesign {
     const val CARD_RADIUS = 12
     const val CARD_PADDING = 16
     const val PAGE_MARGIN = 12
+    const val ACTION_GAP = 12
+    const val TOUCH = 48
 }
 internal data class NotesPalette(val dark: Boolean) {
     val background = if(dark) 0xff151815.toInt() else 0xfff2f4f3.toInt()
@@ -56,8 +58,10 @@ internal fun Activity.designAction(title: String, primary: Boolean, click: () ->
         setTextColor(if(primary) android.graphics.Color.WHITE else palette.accent)
         background = designRipple(if(primary) 0xff287a55.toInt() else palette.accentSurface)
         stateListAnimator = null
-        minHeight = dp(48)
-        setPadding(dp(12),0,dp(12),0)
+        minHeight = dp(NotesDesign.TOUCH)
+        minimumHeight = dp(NotesDesign.TOUCH)
+        setSingleLine(false)
+        setPadding(dp(12),dp(8),dp(12),dp(8))
         setOnClickListener { click() }
     }
 
@@ -75,4 +79,32 @@ internal fun Activity.confirmLocalRemoval(id: String,state: String,after: () -> 
                 }
             }
         }.show()
+}
+
+
+internal fun Activity.pageHeader(title: String) = LinearLayout(this).apply {
+    gravity = android.view.Gravity.CENTER_VERTICAL
+    setPadding(dp(8),dp(8),dp(NotesDesign.PAGE_MARGIN),dp(8))
+    val touch = dp(NotesDesign.TOUCH)
+    addView(android.widget.ImageButton(context).apply {
+        contentDescription = "返回"
+        setImageResource(R.drawable.ic_back)
+        setColorFilter(palette.text)
+        background = designRipple(android.graphics.Color.TRANSPARENT,24)
+        setOnClickListener { finish() }
+    },LinearLayout.LayoutParams(touch,touch))
+    addView(TextView(context).apply {
+        text = title
+        textSize = 24f
+        setTypeface(null,android.graphics.Typeface.BOLD)
+        setTextColor(palette.text)
+        isAccessibilityHeading = true
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        minimumHeight = touch
+        setPaddingRelative(dp(4),0,0,0)
+    },LinearLayout.LayoutParams(0,-2,1f))
+}
+
+internal fun Activity.actionBlock() = LinearLayout.LayoutParams(-1,-2).apply {
+    topMargin = dp(NotesDesign.ACTION_GAP)
 }

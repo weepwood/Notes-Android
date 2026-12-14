@@ -96,7 +96,7 @@ class YuqueApi(private val token: String) {
     }
 
     private fun listJson(page: Int): JSONObject {
-        val conn=connection("/notes?page=$page&limit=20","GET")
+        val conn=connection(notesPagePath(page),"GET")
         try {
             check(conn.responseCode==200) { "HTTP ${conn.responseCode}" }
             val data=readJson(conn).getJSONObject("data")
@@ -106,31 +106,32 @@ class YuqueApi(private val token: String) {
     }
 
     fun list(page: Int = 1): CloudPage {
-        val conn = connection("/notes?page=$page&limit=20","GET")
-        try {
-            check(conn.responseCode == 200) { "HTTP ${conn.responseCode}" }
-            val data = readJson(conn).getJSONObject("data")
-            // A malformed success response must never be mistaken for an empty account.
-            check(data.optJSONArray("notes") != null && data.opt("has_more") is Boolean) { "Invalid notes response" }
-            val deletedIds=linkedSetOf<Long>()
-            val notes = buildList {
-                for (field in listOf("pin_notes","notes")) {
-                    if (field == "pin_notes" && page != 1) continue
-                    val arr = data.optJSONArray(field) ?: continue
-                    for(i in 0 until arr.length()) {
-                        val item = arr.getJSONObject(i)
-                        if(isDeleted(item)) { CreateReceipt.id(item.opt("id"))?.let(deletedIds::add); continue }
-                        add(parseNote(item))
+        val data = listJson(page)
+        val deletedIds=linkedSetOf<Long>()
+        val notes = buildList {
+            for (field in listOf("pin_notes","notes")) {
+                if (field == "pin_notes" && page != 1) continue
+                val arr = data.optJSONArray(field) ?: continue
+                for(i in 0 until arr.length()) {
+                    val item = arr.getJSONObject(i)
+                    when (deletionState(item)) {
+                        RemotePresence.DELETED -> { deletedIds.add(noteId(item)); continue }
+                        RemotePresence.PRESENT -> Unit
+                        else -> error("Invalid deletion marker")
                     }
+                    add(parseNote(item))
                 }
-            }.distinctBy { it.id }
-            return CloudPage(notes.filterNot { it.id in deletedIds },data.optBoolean("has_more"),deletedIds)
-        } finally { conn.disconnect() }
+            }
+        }.distinctBy { it.id }
+        return CloudPage(notes.filterNot { it.id in deletedIds },data.optBoolean("has_more"),deletedIds)
     }
-    private fun isDeleted(item: JSONObject): Boolean =
-        (item.opt("deleted_at") as? String)?.let { value ->
-            runCatching { java.time.OffsetDateTime.parse(value) }.isSuccess || runCatching { java.time.Instant.parse(value) }.isSuccess
-        } == true
+
+    private fun noteId(item: JSONObject): Long =
+        checkNotNull(strictRemoteId(item.opt("id"))) { "Invalid note identity" }
+
+    private fun deletionState(item: JSONObject): RemotePresence =
+        markerPresence(if (item.isNull("deleted_at")) null else item.opt("deleted_at"))
+
     internal fun presence(id: Long): RemotePresence {
         require(id>0)
         val conn=connection("/notes/$id","GET")
@@ -139,7 +140,7 @@ class YuqueApi(private val token: String) {
             if(code!=200) remotePresence(code)
             else {
                 val item=readJson(conn).getJSONObject("data")
-                remotePresence(code,CreateReceipt.id(item.opt("id"))==id,isDeleted(item))
+                if (strictRemoteId(item.opt("id")) == id) deletionState(item) else RemotePresence.UNKNOWN
             }
         } catch (_: Exception) { RemotePresence.UNKNOWN } finally { conn.disconnect() }
     }
@@ -151,7 +152,7 @@ class YuqueApi(private val token: String) {
             check(conn.responseCode == 200) { "HTTP ${conn.responseCode}" }
             val item = readJson(conn).getJSONObject("data")
             check(CreateReceipt.id(item.opt("id")) == id) { "Unexpected note identity" }
-            check(!isDeleted(item)) { "Note deleted" }
+            check(deletionState(item) == RemotePresence.PRESENT) { "Note unavailable" }
             return item
         } finally { conn.disconnect() }
     }
@@ -163,8 +164,7 @@ class YuqueApi(private val token: String) {
         val created = runCatching { java.time.Instant.parse(timestamp).toEpochMilli() }
             .recoverCatching { java.time.OffsetDateTime.parse(timestamp).toInstant().toEpochMilli() }
             .getOrDefault(0)
-        val id = item.getLong("id")
-        check(id > 0) { "Invalid note identity" }
+        val id = noteId(item)
         return CloudNote(id,rendered.text,created,rendered.marks)
     }
 }

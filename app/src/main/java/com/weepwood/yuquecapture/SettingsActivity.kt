@@ -3,12 +3,10 @@ package com.weepwood.yuquecapture
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
-import android.view.Gravity
 import android.view.View
 import android.widget.*
 
@@ -26,12 +24,12 @@ class SettingsActivity : Activity() {
             setLineSpacing(dp(3).toFloat(),1f)
         }
 
-    private fun LinearLayout.addBlock(view: View, gap: Int = 12, height: Int = -2) {
-        addView(view,LinearLayout.LayoutParams(-1,height).apply { topMargin = dp(gap) })
+    private fun LinearLayout.addBlock(view: View, gap: Int = NotesDesign.ACTION_GAP) {
+        addView(view,LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(gap) })
     }
 
     private fun section(parent: LinearLayout, title: String): LinearLayout {
-        parent.addBlock(textLabel(title,13f,true,true).apply { setPadding(dp(4),0,dp(4),0) },20)
+        parent.addBlock(textLabel(title,13f,true,true).apply { isAccessibilityHeading = true; setPadding(dp(4),0,dp(4),0) },if(parent.childCount==0) 4 else 20)
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = designRounded(palette.card)
@@ -49,18 +47,7 @@ class SettingsActivity : Activity() {
         }
         setContentView(root)
         insets(root,0)
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8),dp(8),dp(12),dp(8))
-        }
-        header.addView(ImageButton(this).apply {
-            contentDescription = "返回"; setImageResource(R.drawable.ic_back); setColorFilter(palette.text)
-            background = designRipple(Color.TRANSPARENT,24)
-            setOnClickListener { finish() }
-        },LinearLayout.LayoutParams(dp(48),dp(48)))
-        header.addView(textLabel("设置",27f,bold=true).apply { gravity = Gravity.CENTER_VERTICAL },
-            LinearLayout.LayoutParams(0,dp(48),1f))
-        root.addView(header,LinearLayout.LayoutParams(-1,-2))
+        root.addView(pageHeader("设置"))
 
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -77,6 +64,7 @@ class SettingsActivity : Activity() {
         account.addBlock(connectionStatus,6)
         account.addBlock(textLabel("Personal Token 仅在本机加密保存。当前支持单一语雀账户。",13f,true),10)
         token = EditText(this).apply {
+            minimumHeight = dp(NotesDesign.TOUCH)
             hint = "输入 Personal Token"; textSize = 15f
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
@@ -85,9 +73,9 @@ class SettingsActivity : Activity() {
             background = designRounded(palette.background,NotesDesign.CARD_RADIUS)
             setPadding(dp(12),dp(8),dp(12),dp(8))
         }
-        account.addBlock(token,12,dp(48))
+        account.addBlock(token)
         verify = designAction("验证并连接",true) { verifyConnection() }
-        account.addBlock(verify,10,dp(48))
+        account.addBlock(verify)
 
         val sync = section(body,"同步")
         sync.addView(textLabel("本地优先 · 后台同步",18f,bold=true))
@@ -108,14 +96,14 @@ class SettingsActivity : Activity() {
                 }
             }
         }
-        sync.addBlock(retry,12,dp(48))
+        sync.addBlock(retry)
         sync.addBlock(designAction("查看待核对记录",false) {
             startActivity(Intent(this,ReconcileActivity::class.java))
-        },10,dp(48))
+        })
 
         sync.addBlock(designAction("已移除的本地记录",false) {
             startActivity(Intent(this,ReconcileActivity::class.java).putExtra("removed",true))
-        },10,dp(48))
+        })
         sync.addBlock(textLabel("云端删除请在语雀中操作。刷新后核验已上传记录；无法访问时保留本地原文，不会重新上传。",13f,true),10)
 
         val about = section(body,"关于")
@@ -152,7 +140,7 @@ class SettingsActivity : Activity() {
                 }
             }
         }
-        about.addBlock(update,12,dp(48))
+        about.addBlock(update)
         verify.isEnabled = false
         io.execute {
             val result = runCatching { !TokenVault(applicationContext).read().isNullOrBlank() }
