@@ -1,0 +1,7 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="capture" android:enabled="true" android:icon="@drawable/ic_capture"
+        android:shortcutShortLabel="@string/capture_shortcut">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.weepwood.yuquecapture"
+            android:targetClass="com.weepwood.yuquecapture.CaptureActivity"/>
+    </shortcut>
+</shortcuts>

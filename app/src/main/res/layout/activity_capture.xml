@@ -1,0 +1,10 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="match_parent" android:padding="20dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Notes" android:textSize="26sp" android:textStyle="bold"/>
+        <Button android:id="@+id/history" android:layout_width="wrap_content" android:layout_height="48dp" android:text="历史" style="?android:attr/borderlessButtonStyle"/>
+        <Button android:id="@+id/settings" android:layout_width="wrap_content" android:layout_height="48dp" android:text="设置" style="?android:attr/borderlessButtonStyle"/>
+    </LinearLayout>
+    <EditText android:id="@+id/editor" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:hint="记录此刻的想法…" android:gravity="top|start" android:textSize="18sp" android:background="@null" android:paddingTop="20dp" android:inputType="textMultiLine|textCapSentences" android:importantForAutofill="no" android:saveEnabled="false"/>
+    <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="本地优先 · 后台同步" android:textSize="13sp"/>
+    <Button android:id="@+id/save" android:layout_width="match_parent" android:layout_height="56dp" android:text="保存小记"/>
+</LinearLayout>
