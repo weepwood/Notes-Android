@@ -13,4 +13,17 @@ class SyncPolicyTest {
     @Test fun noAutomaticRetryForUnknownOutcomes() {
         listOf(302,408,409,500,502,503,504).forEach { assertEquals(UploadState.UNCERTAIN,SyncPolicy.classify(it).state) }
     }
+    @Test fun rejectionReasonsDistinguishQueueWideFromNoteSpecific() {
+        listOf(401,403,404,429).forEach { code ->
+            val result = SyncPolicy.classify(code)
+            assertEquals(code,result.httpCode)
+            assertTrue(pausesQueue(result.httpCode))
+        }
+        listOf(400,422).forEach { assertFalse(pausesQueue(SyncPolicy.classify(it).httpCode)) }
+        assertFalse(pausesQueue(null))
+    }
+    @Test fun ambiguousResponseNeverBecomesRetryable() {
+        assertEquals(UploadState.UNCERTAIN,SyncPolicy.classify(503).state)
+        assertNull(SyncPolicy.classify(200,false,123).id)
+    }
 }

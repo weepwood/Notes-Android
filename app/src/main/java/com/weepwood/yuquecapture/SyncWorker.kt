@@ -8,28 +8,31 @@ import java.util.concurrent.locks.ReentrantLock
 class SyncWorker(context: Context,params: WorkerParameters) : Worker(context,params) {
     override fun doWork(): Result {
         if (!gate.tryLock()) return Result.retry()
-        try { return drain() } finally { gate.unlock() }
+        try { return drain() }
+        catch (_: Exception) { return Result.retry() }
+        finally { gate.unlock() }
     }
     private fun drain(): Result {
-        val token = try { TokenVault(applicationContext).read() } catch (_: Exception) { return Result.failure() }
-        if(token.isNullOrBlank()) return Result.success()
-        val api = YuqueApi(token)
         Store(applicationContext).use { store ->
+            // The gate is shared with offline recovery. A live request is never reset by the UI.
             store.recoverInterrupted()
-            while(!isStopped) {
-                val note = store.next() ?: return Result.success()
-                if(!store.transition(note.id,"pending","sending")) continue
-                val result = api.create(note.body)
-                val next = when(result.state) { UploadState.SENT -> "sent"; UploadState.BLOCKED -> "blocked"; UploadState.UNCERTAIN -> "uncertain" }
-                store.transition(note.id,"sending",next,result.id)
-                if(result.state == UploadState.BLOCKED) return Result.success()
-            }
+            if (store.queuePaused() || !store.hasPending()) return Result.success()
+            val token = try { TokenVault(applicationContext).read() } catch (_: Exception) { return Result.failure() }
+            if(token.isNullOrBlank()) return Result.success()
+            val api = YuqueApi(token)
+            val outcome = SyncDrain.run(store,api::create,{ isStopped },MAX_BATCH)
+            return if(outcome == DrainOutcome.MORE) Result.retry() else Result.success()
         }
-        return Result.success()
     }
     companion object {
         private val gate = ReentrantLock()
+        private const val MAX_BATCH = 20
         fun schedule(context: Context) {
+            // Recover a process-death residue even with no network or configured credential.
+            if (gate.tryLock()) {
+                try { Store(context).use { it.recoverInterrupted() } } finally { gate.unlock() }
+            }
+            if (!Store(context).use { it.hasPending() && !it.queuePaused() }) return
             val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
             val manager = WorkManager.getInstance(context)
             val periodic = PeriodicWorkRequestBuilder<SyncWorker>(15,TimeUnit.MINUTES)

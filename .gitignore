@@ -12,3 +12,12 @@ local.properties
 .env
 .env.*
 *.key
+
+.kotlin/
+*.apk
+*.aab
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm

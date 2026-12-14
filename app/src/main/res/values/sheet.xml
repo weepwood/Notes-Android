@@ -1,0 +1,1 @@
+<resources><style name="NotesSheetAnimation"><item name="android:windowEnterAnimation">@anim/notes_sheet_enter</item><item name="android:windowExitAnimation">@anim/notes_sheet_exit</item></style></resources>

@@ -40,4 +40,35 @@ class NoteTextTest {
     @Test fun orderedListAndMalformedMarkup() {
         assertEquals("3. A\n4. B",NoteText.fromMarkup("<ol start='3'><li>A<li>B</ol>"))
     }
+    @Test fun retainsNativeMarksAndOffsets() {
+        val result = NoteText.richMarkup("<p> <strong>粗体</strong> <em>斜体</em></p><h2>标题</h2><pre><code>a &lt; b</code></pre>")
+        assertEquals("粗体 斜体\n\n标题\n\na < b",result.text)
+        fun text(kind: String) = result.marks.first { it.kind==kind }.let { result.text.substring(it.start,it.end) }
+        assertEquals("粗体",text("bold"))
+        assertEquals("斜体",text("italic"))
+        assertEquals("标题",text("heading"))
+        assertEquals("a < b",text("code"))
+    }
+    @Test fun linksAreRestrictedToOrdinaryWebUrls() {
+        val result = NoteText.richMarkup("<p><a href='https://example.com/a'>合法</a> <a href='javascript:alert(1)'>危险</a> <a href='file:///tmp/a'>文件</a></p>")
+        assertEquals("合法 危险 文件",result.text)
+        assertEquals("https://example.com/a",result.marks.single().target)
+        assertNull(NoteText.safeLink("https://a@example.com/"))
+        assertNull(NoteText.safeLink("//example.com/a"))
+    }
+    @Test fun hiddenCardChildrenDoNotLeakAndImagesArePlaceholders() {
+        val result = NoteText.richMarkup("<p><card name='image'><span aria-hidden='TRUE'>隐藏载荷</span></card><img src='https://example.invalid/a' alt='说明'></p>")
+        assertEquals("[图片][图片：说明]",result.text)
+        assertEquals(2,result.marks.count { it.kind=="placeholder" })
+    }
+    @Test fun preservesMarksThroughFeedMerge() {
+        val parsed = NoteText.richMarkup("<p><b>正文</b></p>")
+        val row = FeedModel.merge(emptyList(),listOf(CloudNote(1,parsed.text,10,parsed.marks))).single()
+        assertEquals(parsed.marks,row.marks)
+        assertEquals(parsed.text,row.body)
+    }
+    @Test fun pathologicalNestingIsRejectedInsteadOfOverflowingStack() {
+        val raw = "<div>".repeat(140) + "text" + "</div>".repeat(140)
+        assertTrue(runCatching { NoteText.richMarkup(raw) }.isFailure)
+    }
 }

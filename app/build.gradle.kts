@@ -6,12 +6,13 @@ android {
         applicationId = "com.weepwood.yuquecapture"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.2.1"
+        versionCode = 14
+        versionName = "0.2.9"
+        testInstrumentationRunner = "com.weepwood.yuquecapture.ReliabilityRunner"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    buildTypes { release { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } }
+    buildTypes { debug { applicationIdSuffix = ".debug" }; release { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } }
 }
 dependencies {
     implementation("androidx.work:work-runtime:2.10.0")

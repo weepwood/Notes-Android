@@ -13,7 +13,7 @@ class FeedModelTest {
     }
     @Test fun retainsSyncedLocalWhenCloudUnavailable() {
         val rows = FeedModel.merge(listOf(LocalNote("a","已保存","sent",7,10)),emptyList())
-        assertEquals("已同步",rows.single().status)
+        assertEquals("曾已同步 · 云端待核验",rows.single().status)
     }
     @Test fun identicalTextWithDifferentIdsIsNotDeduplicated() {
         assertEquals(2,FeedModel.merge(emptyList(),listOf(CloudNote(1,"相同",1),CloudNote(2,"相同",2))).size)

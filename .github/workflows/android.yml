@@ -35,7 +35,7 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$TAG" = "v$version"
       - name: Build and test
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:lintDebug
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:lintDebug :app:assembleDebugAndroidTest
       - name: Upload test and lint diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -65,6 +65,7 @@ jobs:
       group: release-${{ github.ref }}
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: unsigned-apk
@@ -97,6 +98,10 @@ jobs:
           mkdir -p dist
           "$tools/apksigner" sign --ks "$key" --ks-key-alias notes --ks-pass env:NOTES_KEYSTORE_PASSWORD --key-pass env:NOTES_KEYSTORE_PASSWORD --out dist/Notes.apk "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" verify --verbose --print-certs dist/Notes.apk
+          expected="dc930f8569a59e6646be8ee066b9dabe4c1a5fe18714e7deb58d238f400b1196"
+          actual=$("$tools/apksigner" verify --print-certs dist/Notes.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test "$actual" = "$expected"
+          "$tools/zipalign" -c -p 4 dist/Notes.apk
           (cd dist && sha256sum Notes.apk > Notes.apk.sha256)
       - name: Publish GitHub Release
         env:
@@ -104,4 +109,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/Notes.apk dist/Notes.apk.sha256 --verify-tag --title "Notes $TAG" --generate-notes
+          awk -v heading="## ${TAG}" 'index($0,heading)==1 { active=1; next } active && /^## / { exit } active { print }' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
+          gh release create "$TAG" dist/Notes.apk dist/Notes.apk.sha256 --verify-tag --title "Notes $TAG" --notes-file "$RUNNER_TEMP/release-notes.md" --latest

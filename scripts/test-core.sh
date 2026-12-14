@@ -19,6 +19,14 @@ java -cp "$gd/lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-r
   app/src/test/java/com/weepwood/yuquecapture/UpdatePolicyTest.kt \
   app/src/main/java/com/weepwood/yuquecapture/NoteText.kt \
   app/src/test/java/com/weepwood/yuquecapture/NoteTextTest.kt \
+  app/src/main/java/com/weepwood/yuquecapture/SyncDrain.kt \
+  app/src/test/java/com/weepwood/yuquecapture/SyncDrainTest.kt \
+  app/src/main/java/com/weepwood/yuquecapture/DraftState.kt \
+  app/src/test/java/com/weepwood/yuquecapture/DraftStateTest.kt \
+  app/src/main/java/com/weepwood/yuquecapture/NoteChanges.kt \
+  app/src/test/java/com/weepwood/yuquecapture/NoteChangesTest.kt \
+  app/src/main/java/com/weepwood/yuquecapture/RemotePresence.kt \
+  app/src/test/java/com/weepwood/yuquecapture/RemotePresenceTest.kt \
   app/src/main/java/com/weepwood/yuquecapture/FeedModel.kt \
   app/src/test/java/com/weepwood/yuquecapture/FeedModelTest.kt
-java -cp "$tmp/core.jar:$cp" org.junit.runner.JUnitCore com.weepwood.yuquecapture.SyncPolicyTest com.weepwood.yuquecapture.UpdatePolicyTest com.weepwood.yuquecapture.NoteTextTest com.weepwood.yuquecapture.FeedModelTest
+java -cp "$tmp/core.jar:$cp" org.junit.runner.JUnitCore com.weepwood.yuquecapture.SyncPolicyTest com.weepwood.yuquecapture.UpdatePolicyTest com.weepwood.yuquecapture.NoteTextTest com.weepwood.yuquecapture.FeedModelTest com.weepwood.yuquecapture.NoteChangesTest com.weepwood.yuquecapture.DraftStateTest com.weepwood.yuquecapture.SyncDrainTest com.weepwood.yuquecapture.RemotePresenceTest

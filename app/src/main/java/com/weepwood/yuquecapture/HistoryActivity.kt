@@ -1,6 +1,17 @@
 package com.weepwood.yuquecapture
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.Dialog
+import android.os.Handler
+import android.os.Looper
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.text.TextUtils
+import android.text.method.LinkMovementMethod
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import kotlin.math.abs
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
@@ -31,12 +42,29 @@ class HistoryActivity : Activity() {
     private lateinit var adapter: FeedAdapter
     private lateinit var more: TextView
     private lateinit var root: FrameLayout
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var observingNotes = false
+    private val reloadAfterChange = Runnable { if (observingNotes && !isDestroyed) reloadLocal() }
+    private val noteListener: () -> Unit = {
+        mainHandler.removeCallbacks(reloadAfterChange)
+        mainHandler.postDelayed(reloadAfterChange,100)
+    }
     private var firstResume = true
-    private val dark get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    private val backgroundColor get() = if(dark) 0xff151815.toInt() else 0xfff2f4f3.toInt()
-    private val cardColor get() = if(dark) 0xff222622.toInt() else Color.WHITE
-    private val mainColor get() = if(dark) 0xffe6ebe7.toInt() else 0xff242826.toInt()
-    private val mutedColor get() = if(dark) 0xffa0ada3.toInt() else 0xff7d8580.toInt()
+    private var dragX = 0f
+    private var dragY = 0f
+    private var pullEligible = false
+    private var pullTriggered = false
+    private var resetToTop = false
+    private var failedPage = false
+    private var pullPreviousStatus = ""
+    private var refreshQueued = false
+    private var captureSheet: CaptureSheet? = null
+    private var restoreCapture = false
+    private val dark get() = palette.dark
+    private val backgroundColor get() = palette.background
+    private val cardColor get() = palette.card
+    private val mainColor get() = palette.text
+    private val mutedColor get() = palette.muted
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -63,7 +91,9 @@ class HistoryActivity : Activity() {
                     menu.add("设置")
                     setOnMenuItemClickListener { item ->
                         if (item.title == "刷新") refresh()
-                        else startActivity(Intent(this@HistoryActivity,SettingsActivity::class.java))
+                        else {
+                            startActivity(Intent(this@HistoryActivity,SettingsActivity::class.java))
+                        }
                         true
                     }
                     show()
@@ -75,7 +105,7 @@ class HistoryActivity : Activity() {
         status = TextView(this).apply {
             textSize = 13f; setTextColor(mutedColor); gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20),0,dp(20),dp(6)); visibility = View.GONE
-            setOnClickListener { refresh() }
+            setOnClickListener { if(!loading) { if(failedPage) loadPage() else refresh() } }
         }
         column.addView(status,LinearLayout.LayoutParams(-1,-2))
         list = ListView(this).apply {
@@ -83,16 +113,57 @@ class HistoryActivity : Activity() {
             setPadding(dp(12),0,dp(12),dp(92))
             isVerticalScrollBarEnabled = false
             setBackgroundColor(Color.TRANSPARENT)
+            selector = designRipple(Color.TRANSPARENT,NotesDesign.CARD_RADIUS)
+            setDrawSelectorOnTop(true)
         }
         more = TextView(this).apply {
             gravity = Gravity.CENTER; textSize = 14f; setTextColor(mutedColor)
             setPadding(0,dp(12),0,dp(12)); text = ""
-            setOnClickListener { if (!loading) { if (hasMore) loadPage() else refresh() } }
+            setOnClickListener { if (!loading) { if (hasMore || failedPage) loadPage() else refresh() } }
         }
         list.addFooterView(more,null,false)
+        list.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragX = event.x; dragY = event.y
+                    pullEligible = !list.canScrollVertically(-1) && !loading
+                    pullTriggered = false
+                    pullPreviousStatus = status.text.toString()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = event.y - dragY
+                    val dx = abs(event.x - dragX)
+                    if (dx > ViewConfiguration.get(this).scaledTouchSlop && dx > abs(dy)) pullEligible = false
+                    if (pullEligible && dy > dp(72) && dy > dx * 1.5f && !list.canScrollVertically(-1)) {
+                        pullTriggered = true
+                        message("松开刷新")
+                    } else if (pullTriggered) { pullTriggered = false; message(pullPreviousStatus) }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (pullTriggered && !loading) {
+                        pullTriggered = false
+                        pullEligible = false
+                        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                        list.onTouchEvent(cancel)
+                        cancel.recycle()
+                        refresh()
+                        return@setOnTouchListener true
+                    }
+                }
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (pullTriggered) message(pullPreviousStatus)
+                    pullTriggered = false
+                    pullEligible = false
+                }
+            }
+            false
+        }
         // Footer is a child click target; keep rows recyclable and avoid a full ScrollView inflation.
         adapter = FeedAdapter()
         list.adapter = adapter
+        list.setOnItemClickListener { _,_,position,_ ->
+            adapter.rows.getOrNull(position)?.let(::openDetail)
+        }
         column.addView(list,LinearLayout.LayoutParams(-1,0,1f))
         val add = ImageButton(this).apply {
             contentDescription = "创建小记"
@@ -101,7 +172,7 @@ class HistoryActivity : Activity() {
             scaleType = ImageView.ScaleType.CENTER
             background = ripple(0xff287a55.toInt(),28)
             elevation = dp(5).toFloat()
-            setOnClickListener { startActivity(Intent(this@HistoryActivity,CaptureActivity::class.java).putExtra("from_feed",true)) }
+            setOnClickListener { showCaptureSheet() }
         }
         root.addView(add,FrameLayout.LayoutParams(dp(56),dp(56),Gravity.BOTTOM or Gravity.END).apply {
             marginEnd = dp(20); bottomMargin = dp(20)
@@ -109,16 +180,63 @@ class HistoryActivity : Activity() {
         list.setOnScrollListener(object : AbsListView.OnScrollListener {
             override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
             override fun onScroll(view: AbsListView?, first: Int, visible: Int, total: Int) {
-                if (hasMore && !loading && visible > 0 && first+visible >= total-2) loadPage()
+                if (hasMore && !failedPage && !loading && visible > 0 && first+visible >= total-2) loadPage()
             }
         })
+        restoreCapture = state?.getBoolean("capture_sheet") == true
         refresh()
         root.postDelayed({ schedulerIo.execute { runCatching { SyncWorker.schedule(applicationContext) } } },700)
     }
 
+    override fun onStart() {
+        super.onStart()
+        observingNotes = true
+        noteChanges.add(noteListener)
+        reloadLocal()
+    }
+    override fun onStop() {
+        captureSheet?.dismiss()
+        observingNotes = false
+        noteChanges.remove(noteListener)
+        mainHandler.removeCallbacks(reloadAfterChange)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
-        if (firstResume) firstResume = false else refresh()
+        if(restoreCapture) {
+            restoreCapture = false
+            root.post { if(!isFinishing && !isDestroyed) showCaptureSheet() }
+        }
+        if (firstResume) { firstResume = false; return }
+        refresh(preservePosition=true)
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        out.putBoolean("capture_sheet",captureSheet?.isShowing == true)
+        super.onSaveInstanceState(out)
+    }
+
+    private fun showCaptureSheet() {
+        if(captureSheet?.isShowing == true || isFinishing || isDestroyed) return
+        val atTop = !list.canScrollVertically(-1)
+        captureSheet = CaptureSheet(this,{ reloadLocal(revealNewest=atTop) },{ captureSheet=null })
+        captureSheet?.show()
+    }
+
+    private fun reloadLocal(revealNewest: Boolean = false) {
+        val current = generation
+        io.execute {
+            val rows = runCatching { Store(applicationContext).use { it.list() } }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || generation != current || rows == null) return@runOnUiThread
+                if (localRows != rows) {
+                    localRows = rows
+                    render()
+                }
+                if(revealNewest) list.setSelection(0)
+            }
+        }
     }
 
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
@@ -130,16 +248,32 @@ class HistoryActivity : Activity() {
         status.text = text; status.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
     }
     private fun render() {
-        adapter.rows = FeedModel.merge(localRows,cloudRows.values.toList())
+        val first = list.firstVisiblePosition
+        val anchor = adapter.rows.getOrNull(first)?.key
+        val offset = list.getChildAt(0)?.top ?: 0
+        val nextRows = FeedModel.merge(localRows,cloudRows.values.toList())
+        if (adapter.rows == nextRows) { if(resetToTop) list.setSelection(0); return }
+        adapter.rows = nextRows
         adapter.notifyDataSetChanged()
+        if (resetToTop) list.setSelection(0)
+        else if (anchor != null) {
+            val alternative = localRows.firstOrNull { "local:${it.id}" == anchor }?.remoteId?.let { "cloud:$it" }
+            val next = adapter.rows.indexOfFirst { it.key == anchor || it.key == alternative }
+            if (next >= 0) list.setSelectionFromTop(next,offset)
+        }
     }
-    private fun refresh() {
+    private fun refresh(preservePosition: Boolean = false) {
+        if(loading) { refreshQueued = true; return }
+        refreshQueued = false
         generation++
+        resetToTop = !preservePosition
         loading = true
         hasMore = false
+        failedPage = false
         page = 1
         val current = generation
         more.text = ""
+        message("正在刷新…")
         io.execute {
             val local = runCatching { Store(applicationContext).use { it.list() to it.cachedCloud() } }
             runOnUiThread {
@@ -155,11 +289,18 @@ class HistoryActivity : Activity() {
             }
         }
     }
+    private fun finishLoading() {
+        loading = false
+        if(refreshQueued && !isDestroyed && !isFinishing) root.post {
+            if(refreshQueued && !loading && !isDestroyed && !isFinishing) refresh()
+        }
+    }
     private fun loadPage(first: Boolean = false) {
         if (loading && !first) return
         loading = true
         val current = generation
         val requested = page
+        failedPage = false
         more.text = if (requested == 1) "" else "加载中…"
         if (requested == 1 && adapter.count == 0) message("正在读取小记…")
         networkIo.execute {
@@ -171,30 +312,165 @@ class HistoryActivity : Activity() {
                 if (isDestroyed || generation != current) return@runOnUiThread
                 val data = result.getOrNull()
                 if (data == null) {
-                    loading = false; hasMore = false
-                    message(if(result.exceptionOrNull()?.message == "未连接语雀") "尚未连接语雀 · 请在设置中连接" else "云端读取失败 · 点击重试")
+                    hasMore = false; resetToTop = false
+                    failedPage = requested > 1
+                    if(failedPage) {
+                        message("加载更多失败 · 点击重试")
+                        more.text = "重试加载更多"
+                        finishLoading()
+                        return@runOnUiThread
+                    }
+                    message(if(result.exceptionOrNull()?.message == "未连接语雀") "尚未连接语雀 · 请在设置中连接" else if (cloudRows.isNotEmpty()) "云端读取失败 · 正在显示离线缓存 · 点击重试" else "云端读取失败 · 点击重试")
                     more.text = ""
+                    finishLoading()
                     return@runOnUiThread
                 }
                 if (requested == 1) cloudRows.clear()
+                val before = cloudRows.size
                 data.notes.forEach { cloudRows[it.id] = it }
+                data.deletedIds.forEach { cloudRows.remove(it) }
+                val advanced = requested == 1 || cloudRows.size > before
                 val snapshot = cloudRows.values.toList()
                 io.execute {
-                    runCatching { Store(applicationContext).use { it.cacheCloud(snapshot) } }
+                    runCatching { Store(applicationContext).use {
+                        it.cacheCloud(snapshot,complete = requested == 1 && !data.more)
+                        it.observeRemote(data.notes.associate { note -> note.id to RemotePresence.PRESENT } +
+                            data.deletedIds.associateWith { RemotePresence.DELETED })
+                    } }
                     val latest = runCatching { Store(applicationContext).use { it.list() } }.getOrNull()
                     runOnUiThread {
                         if (isDestroyed || generation != current) return@runOnUiThread
                         if (latest != null) localRows = latest
-                        hasMore = data.more
-                        page = requested+1
-                        loading = false
-                        message(if (localRows.isEmpty() && cloudRows.isEmpty()) "还没有小记，点击右下角开始记录" else "")
-                        more.text = if(hasMore) "加载更多" else ""
+                        hasMore = data.more && advanced
+                        page = if(data.more && !advanced) requested else requested+1
+                        failedPage = data.more && !advanced
+                        message(if(failedPage) "分页未取得新记录 · 点击重试" else if (localRows.isEmpty() && cloudRows.isEmpty()) "还没有小记，点击右下角开始记录" else "")
+                        more.text = if(failedPage) "重试加载更多" else if(hasMore) "加载更多" else ""
                         render()
+                        resetToTop = false
+                        finishLoading()
+                        if(requested==1) verifyMissing(data.notes.map { it.id }.toSet()+data.deletedIds,current)
                     }
                 }
             }
         }
+    }
+
+    private var verifyingMissing=false
+    private fun verifyMissing(excluded: Set<Long>,current: Int) {
+        if(verifyingMissing) return
+        verifyingMissing=true
+        networkIo.execute {
+            val observations=linkedMapOf<Long,RemotePresence>()
+            runCatching {
+                val token=TokenVault(applicationContext).read() ?: return@runCatching
+                val api=YuqueApi(token)
+                // A successful list request precedes this check. Missing list items are NOT deletion evidence.
+                val ids=Store(applicationContext).use { it.remoteCheckCandidates(excluded) }
+                val started=android.os.SystemClock.elapsedRealtime()
+                for(id in ids) {
+                    if(android.os.SystemClock.elapsedRealtime()-started>8_000) break
+                    val outcome=api.presence(id)
+                    observations[id]=outcome
+                    if(outcome==RemotePresence.UNKNOWN) break
+                }
+                Store(applicationContext).use { it.observeRemote(observations) }
+            }
+            runOnUiThread {
+                verifyingMissing=false
+                if(isDestroyed || generation!=current) return@runOnUiThread
+                observations.filterValues { it==RemotePresence.DELETED || it==RemotePresence.UNAVAILABLE }.keys.forEach { cloudRows.remove(it) }
+                reloadLocal()
+                render()
+            }
+        }
+    }
+
+    private fun openDetail(row: FeedRow) {
+        val dialog = Dialog(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(cardColor,NotesDesign.CARD_RADIUS)
+            clipToOutline = true
+            setPadding(dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING))
+        }
+        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(TextView(this).apply {
+            text = "小记详情"; textSize = 20f; setTypeface(null,Typeface.BOLD); setTextColor(mainColor)
+        },LinearLayout.LayoutParams(0,dp(44),1f).apply { gravity = Gravity.CENTER_VERTICAL })
+        val close = ImageButton(this).apply {
+            contentDescription = "关闭"
+            setImageResource(R.drawable.ic_close)
+            setColorFilter(mainColor)
+            background = ripple(Color.TRANSPARENT,NotesDesign.CARD_RADIUS)
+            setOnClickListener { dialog.dismiss() }
+        }
+        heading.addView(close,LinearLayout.LayoutParams(dp(48),dp(48)))
+        content.addView(heading,LinearLayout.LayoutParams(-1,-2))
+        val metadata = listOf(time(row.created),row.status).filter { it.isNotBlank() }.joinToString(" · ")
+        if(metadata.isNotBlank()) content.addView(TextView(this).apply {
+            text = metadata; textSize = 12f; setTextColor(mutedColor)
+            setPadding(0,0,0,dp(12))
+        })
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(w: Int,h: Int) {
+                val maximum = (root.height * .58f).toInt().coerceAtLeast(dp(120))
+                val height = if (View.MeasureSpec.getMode(h)==View.MeasureSpec.UNSPECIFIED) maximum
+                    else minOf(View.MeasureSpec.getSize(h),maximum)
+                super.onMeasure(w,View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST))
+            }
+        }.apply { isFillViewport = false }
+        scroll.addView(TextView(this).apply {
+            text = row.styled(dark) { url ->
+                AlertDialog.Builder(this@HistoryActivity).setTitle("打开链接？")
+                    .setMessage(url).setNegativeButton("取消",null)
+                    .setPositiveButton("打开") { _,_ ->
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
+                            .onFailure { Toast.makeText(this@HistoryActivity,"无法打开链接",Toast.LENGTH_SHORT).show() }
+                    }.show()
+            }
+            textSize = 16f; setTextColor(mainColor)
+            setLineSpacing(dp(4).toFloat(),1f)
+            setTextIsSelectable(true)
+            movementMethod = LinkMovementMethod.getInstance()
+        },FrameLayout.LayoutParams(-1,-2))
+        content.addView(scroll,LinearLayout.LayoutParams(-1,-2))
+        row.reconcileId?.let { id ->
+            row.diagnosticText?.let { detail -> content.addView(TextView(this).apply {
+                text=detail; textSize=12f; setTextColor(mutedColor); setPadding(0,dp(12),0,0)
+            }) }
+            content.addView(designAction("核对同步结果",true) {
+                dialog.dismiss()
+                startActivity(Intent(this,ReconcileActivity::class.java).putExtra("local_id",id))
+            },LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin = dp(16) })
+        }
+        val actions=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
+        val copy = designAction("复制正文",false) {
+            val clip = android.content.ClipData.newPlainText("小记",row.body)
+            if(android.os.Build.VERSION.SDK_INT >= 33) clip.description.extras =
+                android.os.PersistableBundle().apply { putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true) }
+            getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+            dialog.dismiss()
+        }
+        actions.addView(copy,LinearLayout.LayoutParams(0,dp(48),1f))
+        if(row.localId!=null && row.localState!=null && canRemoveLocal(row.localState)) {
+            actions.addView(designAction("移除本地",false) {
+                confirmLocalRemoval(row.localId,row.localState) { dialog.dismiss(); reloadLocal() }
+            }.apply { setTextColor(if(dark) 0xffffa8a0.toInt() else 0xffad332d.toInt()) },
+                LinearLayout.LayoutParams(0,dp(48),1f).apply { marginStart=dp(8) })
+        } else if(row.cloudId!=null) {
+            actions.addView(designAction("去语雀管理",false) {
+                dialog.dismiss()
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.yuque.com/dashboard/notes"))) }
+                    .onFailure { Toast.makeText(this,"无法打开语雀",Toast.LENGTH_SHORT).show() }
+            },LinearLayout.LayoutParams(0,dp(48),1f).apply { marginStart=dp(8) })
+        }
+        content.addView(actions,LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin = dp(16) })
+        dialog.setContentView(content)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout(minOf(root.width-dp(NotesDesign.PAGE_MARGIN*2),dp(560)),ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
     private fun time(epoch: Long): String {
@@ -219,13 +495,14 @@ class HistoryActivity : Activity() {
                 setPadding(0,dp(5),0,dp(5))
                 val card = LinearLayout(this@HistoryActivity).apply {
                     orientation = LinearLayout.VERTICAL
-                    background = rounded(cardColor,12)
-                    setPadding(dp(16),dp(16),dp(16),dp(16))
+                    background = rounded(cardColor,NotesDesign.CARD_RADIUS)
+                    setPadding(dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING))
                 }
                 val body = TextView(this@HistoryActivity).apply {
                     textSize = 16f; setTextColor(mainColor)
                     setLineSpacing(dp(4).toFloat(),1f)
-                    setTextIsSelectable(true)
+                    maxLines = 10
+                    ellipsize = TextUtils.TruncateAt.END
                 }
                 val footer = TextView(this@HistoryActivity).apply {
                     textSize = 12f; setTextColor(mutedColor)
@@ -238,7 +515,7 @@ class HistoryActivity : Activity() {
             }
             val (body,footer) = outer.tag as RowViews
             val row = getItem(position)
-            body.text = row.body
+            body.text = row.styled(dark)
             footer.text = listOf(time(row.created),row.status).filter { it.isNotBlank() }.joinToString(" · ")
             footer.visibility = if(footer.text.isEmpty()) View.GONE else View.VISIBLE
             return outer
