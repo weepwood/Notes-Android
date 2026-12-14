@@ -1,5 +1,6 @@
 package com.weepwood.yuquecapture
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -24,8 +25,15 @@ class CaptureTile : TileService() {
             startActivityAndCollapse(PendingIntent.getActivity(this, 10, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
+            openCaptureLegacy(intent)
         }
+    }
+
+    // API 29–33 have no PendingIntent overload. On API 34+ this path is forbidden.
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun openCaptureLegacy(intent: Intent) {
+        check(Build.VERSION.SDK_INT < 34)
+        startActivityAndCollapse(intent)
     }
 }
