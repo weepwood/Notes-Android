@@ -4,7 +4,6 @@ import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
-data class CloudNote(val id: Long,val body: String,val created: String)
 data class CloudPage(val notes: List<CloudNote>,val more: Boolean)
 class YuqueApi(private val token: String) {
     private fun connection(path: String, method: String): HttpsURLConnection =
@@ -47,11 +46,13 @@ class YuqueApi(private val token: String) {
                     for(i in 0 until arr.length()) {
                         val item = arr.getJSONObject(i)
                         val content = item.optJSONObject("content")
-                        val body = content?.optString("source")?.takeIf { it.isNotBlank() }
-                            ?: content?.optString("abstract")?.takeIf { it.isNotBlank() }
-                            ?: content?.optString("html")?.takeIf { it.isNotBlank() }?.let { android.text.Html.fromHtml(it,0).toString() }
-                            ?: "(无文本内容)"
-                        add(CloudNote(item.getLong("id"),body,item.optString("created_at")))
+                        fun value(key: String): String? = content?.opt(key) as? String
+                        val body = NoteText.display(value("format"),value("source"),value("html"),value("abstract"))
+                        val timestamp = item.optString("created_at")
+                        val created = runCatching { java.time.Instant.parse(timestamp).toEpochMilli() }
+                            .recoverCatching { java.time.OffsetDateTime.parse(timestamp).toInstant().toEpochMilli() }
+                            .getOrDefault(0)
+                        add(CloudNote(item.getLong("id"),body,created))
                     }
                 }
             }.distinctBy { it.id }

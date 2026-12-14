@@ -43,11 +43,17 @@ class CaptureActivity : Activity() {
         })
         editor.requestFocus()
         editor.post { if (!isFinishing) getSystemService(InputMethodManager::class.java).showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT) }
-        findViewById<Button>(R.id.history).setOnClickListener { startActivity(Intent(this, HistoryActivity::class.java)) }
-        findViewById<Button>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+        findViewById<Button>(R.id.history).setOnClickListener { if (!saving) returnFromEditor() }
         save.setOnClickListener { persist() }
         // Enqueue recovery off the first-frame path; offline jobs remain durable.
         editor.postDelayed({ schedulerIo.execute { runCatching { SyncWorker.schedule(applicationContext) } } },700)
+    }
+    private fun returnFromEditor() {
+        if (intent.getBooleanExtra("from_feed",false)) {
+            startActivity(Intent(this,HistoryActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+        finish()
     }
     private fun sharedText(intent: Intent): String? = when (intent.action) {
         Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
@@ -90,7 +96,7 @@ class CaptureActivity : Activity() {
                     val next = queuedShare
                     queuedShare = null
                     Toast.makeText(this, "已保存到本地", Toast.LENGTH_SHORT).show()
-                    if (next == null) { editor.setText(""); finish() }
+                    if (next == null) { editor.setText(""); returnFromEditor() }
                     else {
                         draftId = UUID.randomUUID().toString()
                         saving = false

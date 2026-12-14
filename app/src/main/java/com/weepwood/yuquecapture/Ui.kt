@@ -12,12 +12,12 @@ internal val io = Executors.newSingleThreadExecutor()
 internal val networkIo = Executors.newSingleThreadExecutor()
 internal val schedulerIo = Executors.newSingleThreadExecutor()
 internal fun Activity.dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
-internal fun Activity.insets(view: View) {
+internal fun Activity.insets(view: View, padding: Int = 20) {
     if (Build.VERSION.SDK_INT >= 30) {
         window.setDecorFitsSystemWindows(false)
         view.setOnApplyWindowInsetsListener { v, i ->
             val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            val p = dp(20)
+            val p = dp(padding)
             v.setPadding(p+b.left,p+b.top,p+b.right,p+b.bottom)
             i
         }
