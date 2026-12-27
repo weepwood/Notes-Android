@@ -1,13 +1,31 @@
 package com.weepwood.yuquecapture
 
 import android.app.Activity
+import android.os.Build
+import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+
+/** Never put editable content in saved instance state. The journal owns the text. */
+internal data class DraftSelection(val id: String, val start: Int, val end: Int) {
+    fun save(out: Bundle) {
+        out.putString("editor_id",id)
+        out.putInt("editor_start",start)
+        out.putInt("editor_end",end)
+    }
+    companion object {
+        fun read(state: Bundle?): DraftSelection? = state?.getString("editor_id")?.let {
+            DraftSelection(it,state.getInt("editor_start"),state.getInt("editor_end"))
+        }
+    }
+}
 
 /** Shared editor for the feed sheet and the standalone system capture entry. */
 internal class CaptureController(
@@ -24,10 +42,16 @@ internal class CaptureController(
     private var busy = false
     private var binding = false
     private var draftId = ""
+    private var displayedBody = ""
+    private var changedElsewhere = false
 
     init {
         editor.setTextColor(activity.palette.text)
         editor.setHintTextColor(activity.palette.muted)
+        editor.imeOptions = editor.imeOptions or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+            EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        if (Build.VERSION.SDK_INT >= 30)
+            editor.importantForContentCapture = android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
         status.setTextColor(activity.palette.muted)
         save.background = activity.designRipple(0xff287a55.toInt())
         save.setTextColor(android.graphics.Color.WHITE)
@@ -36,7 +60,18 @@ internal class CaptureController(
         editor.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                if(active && !binding && !busy) DraftJournal.update(app,draftId,s.toString())
+                if (active && !binding && !busy) {
+                    val edited = s.toString()
+                    if (DraftJournal.update(app,draftId,edited,expected = displayedBody)) {
+                        displayedBody = edited
+                    } else {
+                        // Another entry point changed the same journal. Keep both texts for review.
+                        if (edited.isNotBlank() && edited != DraftJournal.read(app).body)
+                            DraftJournal.share(app,edited,true)
+                        changedElsewhere = true
+                        recoverDraft()
+                    }
+                }
                 updateButton()
             }
             override fun afterTextChanged(s: Editable?) {}
@@ -45,7 +80,9 @@ internal class CaptureController(
         updateButton()
     }
 
-    fun activate(incoming: String? = null) {
+    fun selection() = DraftSelection(draftId,editor.selectionStart,editor.selectionEnd)
+
+    fun activate(incoming: String? = null, selection: DraftSelection? = null) {
         if(active) { incoming?.let(::receive); return }
         active = true
         epoch++
@@ -53,6 +90,10 @@ internal class CaptureController(
         val recover = initial.body.isNotEmpty() || initial.queued.isNotEmpty() || initial.saving
         val current = if(!incoming.isNullOrBlank()) DraftJournal.share(app,incoming,recover) else initial
         bind(current)
+        if (selection?.id == current.id && incoming.isNullOrBlank()) {
+            val length = editor.length()
+            editor.setSelection(selection.start.coerceIn(0,length),selection.end.coerceIn(0,length))
+        }
         if(recover) recoverDraft() else {
             setBusy(false)
             status.text = "本地优先 · 后台同步"
@@ -78,8 +119,10 @@ internal class CaptureController(
         editor.requestFocus()
         val current = epoch
         editor.post {
-            if(valid(current) && !busy && editor.hasWindowFocus())
-                activity.getSystemService(InputMethodManager::class.java).showSoftInput(editor,InputMethodManager.SHOW_IMPLICIT)
+            if (!valid(current) || busy || !editor.hasWindowFocus() || !editor.hasFocus()) return@post
+            if (Build.VERSION.SDK_INT >= 30) editor.windowInsetsController?.show(WindowInsets.Type.ime())
+            else activity.getSystemService(InputMethodManager::class.java)
+                .showSoftInput(editor,InputMethodManager.SHOW_IMPLICIT)
         }
     }
 
@@ -88,6 +131,7 @@ internal class CaptureController(
     private fun bind(state: DraftState) {
         binding = true
         draftId = state.id
+        displayedBody = state.body
         if(editor.text.toString() != state.body) {
             editor.setText(state.body)
             editor.setSelection(editor.length())
@@ -120,7 +164,8 @@ internal class CaptureController(
                     if(latest.queued.isNotBlank() || latest.saving) { recoverDraft(); return@runOnUiThread }
                     bind(latest)
                     setBusy(false)
-                    status.text = "本地优先 · 后台同步"
+                    status.text = if (changedElsewhere) "草稿在其他窗口有改动，请核对内容" else "已恢复草稿"
+                    changedElsewhere = false
                     focus()
                 } else status.text = "草稿恢复失败 · 关闭后重新打开重试"
             }

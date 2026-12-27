@@ -40,6 +40,24 @@ class NoteTextTest {
     @Test fun orderedListAndMalformedMarkup() {
         assertEquals("3. A\n4. B",NoteText.fromMarkup("<ol start='3'><li>A<li>B</ol>"))
     }
+    @Test fun orderedListsUseIndependentCountersAndVisibleItemValues() {
+        val html = "<ol start='7'><li hidden>skip</li><li>A<ol><li>inner</li><li value='8'>changed</li></ol></li>" +
+            "<li aria-hidden='true'>skip</li><li>B</li><li value='-1'>C</li><li>D</li></ol>" +
+            "<ol reversed><li>last</li><li hidden>skip</li><li>first</li></ol>"
+        assertEquals("7. A\n1. inner\n8. changed\n8. B\n-1. C\n0. D\n2. last\n1. first",NoteText.fromMarkup(html))
+    }
+    @Test fun lakeParagraphsDoNotLeaveTheirListMarkersBehind() {
+        val result = NoteText.richMarkup("<ol><li><p><b>甲</b></p></li><li><p>乙</p><p>补充</p></li></ol>")
+        assertEquals("1. 甲\n2. 乙\n\n补充",result.text)
+        assertEquals(NoteMark(3,4,"bold"),result.marks.single())
+    }
+    @Test fun tenThousandListItemsHaveContinuousOrdinals() {
+        val result = NoteText.richMarkup("<ol>" + "<li>书单</li>".repeat(10_000) + "</ol>")
+        assertEquals(10_000,result.text.lineSequence().count())
+        assertTrue(result.text.startsWith("1. 书单\n2. 书单"))
+        assertTrue(result.text.endsWith("9999. 书单\n10000. 书单"))
+        assertTrue(result.marks.isEmpty())
+    }
     @Test fun retainsNativeMarksAndOffsets() {
         val result = NoteText.richMarkup("<p> <strong>粗体</strong> <em>斜体</em></p><h2>标题</h2><pre><code>a &lt; b</code></pre>")
         assertEquals("粗体 斜体\n\n标题\n\na < b",result.text)

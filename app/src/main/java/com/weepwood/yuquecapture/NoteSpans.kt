@@ -9,6 +9,7 @@ import android.view.View
 
 /** Native spans only. Links never launch automatically; the detail page asks for confirmation. */
 internal fun FeedRow.styled(dark: Boolean, openLink: ((String) -> Unit)? = null): CharSequence {
+    if (marks.isEmpty()) return body
     val result = SpannableString(body)
     val accent = if (dark) 0xff83c6a0.toInt() else 0xff287a55.toInt()
     val subtle = if (dark) 0xffa0ada3.toInt() else 0xff65756a.toInt()
@@ -25,6 +26,7 @@ internal fun FeedRow.styled(dark: Boolean, openLink: ((String) -> Unit)? = null)
         "quote" -> { add(ForegroundColorSpan(subtle),mark); add(StyleSpan(Typeface.ITALIC),mark) }
         "code" -> { add(TypefaceSpan("monospace"),mark); add(BackgroundColorSpan(if(dark) 0xff303a32.toInt() else 0xffe8eee9.toInt()),mark) }
         "placeholder" -> add(ForegroundColorSpan(subtle),mark)
+        "match" -> add(BackgroundColorSpan(if (dark) 0xff365a43.toInt() else 0xffccecd7.toInt()),mark)
         "link" -> NoteText.safeLink(mark.target)?.let { url ->
             if (openLink == null) { add(ForegroundColorSpan(accent),mark); add(UnderlineSpan(),mark) }
             else add(object : ClickableSpan() {

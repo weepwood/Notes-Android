@@ -5,6 +5,23 @@ internal interface SyncQueue {
     fun hasPending(): Boolean
     fun next(): LocalNote?
     fun transition(id: String,from: String,to: String,remote: Long? = null,failureCode: Int? = null,diagnostic: UploadDiagnostic? = null,receiptId: Long? = null,receiptSlug: String? = null,responseShape: String? = null): Boolean
+
+    /** SQLite wraps both the claim and collision fallback in the same transaction. */
+    fun finishUpload(id: String, result: UploadResult): UploadState {
+        val next = when (result.state) {
+            UploadState.SENT -> "sent"
+            UploadState.BLOCKED -> "blocked"
+            UploadState.UNCERTAIN -> "uncertain"
+        }
+        val remote = result.id.takeIf { result.state == UploadState.SENT }
+        if (transition(id,"sending",next,remote,result.httpCode,result.diagnostic,
+                result.receiptId,result.receiptSlug,result.responseShape)) return result.state
+        // Do not undo a stale claim. Only a still-sending row can retain the conflicting receipt.
+        check(remote != null && transition(id,"sending","uncertain",failureCode=result.httpCode,
+            diagnostic=UploadDiagnostic.CONFLICTING_RECEIPT,receiptId=remote,
+            receiptSlug=result.receiptSlug,responseShape=result.responseShape))
+        return UploadState.UNCERTAIN
+    }
 }
 internal enum class DrainOutcome { DONE, MORE }
 
@@ -24,15 +41,10 @@ internal object SyncDrain {
             }
             // Even a thrown transport exception has an unknown server outcome.
             val result = try { checkedReceipt(upload(note.body)) } catch (_: Exception) { UploadResult(UploadState.UNCERTAIN,diagnostic=UploadDiagnostic.RESPONSE_LOST) }
-            val next = when(result.state) {
-                UploadState.SENT -> "sent"
-                UploadState.BLOCKED -> "blocked"
-                UploadState.UNCERTAIN -> "uncertain"
-            }
-            check(queue.transition(note.id,"sending",next,result.id,result.httpCode,result.diagnostic,result.receiptId,result.receiptSlug,result.responseShape))
+            val recorded = queue.finishUpload(note.id,result)
             processed++
             if(pausesQueue(result.httpCode)) return DrainOutcome.DONE
-            if(result.state == UploadState.UNCERTAIN)
+            if(recorded == UploadState.UNCERTAIN)
                 return if(!stopped() && queue.hasPending()) DrainOutcome.MORE else DrainOutcome.DONE
         }
         return if(!stopped() && queue.hasPending()) DrainOutcome.MORE else DrainOutcome.DONE

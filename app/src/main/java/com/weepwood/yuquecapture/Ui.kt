@@ -1,9 +1,14 @@
 package com.weepwood.yuquecapture
 
 import android.app.Activity
+import android.content.Context
 import android.os.Build
+import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.Executors
@@ -11,7 +16,18 @@ import java.util.concurrent.Executors
 internal val io = Executors.newSingleThreadExecutor()
 internal val networkIo = Executors.newSingleThreadExecutor()
 internal val schedulerIo = Executors.newSingleThreadExecutor()
-internal fun Activity.dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
+internal fun Context.dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
+
+/** setSingleLine can replace the password transformation. Set the type and mask last. */
+internal fun EditText.privateInput(action: Int = EditorInfo.IME_ACTION_DONE) {
+    isSingleLine = true
+    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    transformationMethod = PasswordTransformationMethod.getInstance()
+    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    if (Build.VERSION.SDK_INT >= 30) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+    isSaveEnabled = false
+    imeOptions = action or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+}
 internal fun Activity.insets(view: View, padding: Int = 20) {
     if (Build.VERSION.SDK_INT >= 30) {
         window.setDecorFitsSystemWindows(false)
@@ -43,9 +59,10 @@ internal data class NotesPalette(val dark: Boolean) {
     val text = if(dark) 0xffe6ebe7.toInt() else 0xff242826.toInt()
     val muted = if(dark) 0xffa0ada3.toInt() else 0xff657168.toInt()
     val accent = if(dark) 0xff83c6a0.toInt() else 0xff287a55.toInt()
+    val attention = if(dark) 0xffecc481.toInt() else 0xff92520d.toInt()
     val accentSurface = if(dark) 0xff303a32.toInt() else 0xffe8f2eb.toInt()
 }
-internal val Activity.palette get() = NotesPalette(
+internal val Context.palette get() = NotesPalette(
     resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES)
 internal fun Activity.designRounded(color: Int, radius: Int = NotesDesign.CARD_RADIUS) =
     android.graphics.drawable.GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
@@ -78,7 +95,7 @@ internal fun Activity.confirmLocalRemoval(id: String,state: String,after: () -> 
                     if(changed) after()
                 }
             }
-        }.show()
+        }.showFor(this)
 }
 
 

@@ -3,17 +3,64 @@ package com.weepwood.yuquecapture
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
+import android.content.ContextWrapper
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 
-/** Isolated synthetic data. Never targets the production package or calls the network. */
+/** Use separate files even when a developer already has notes in the debug APK. */
+private class FixtureContext(base: Context) : ContextWrapper(base) {
+    private fun fixture(name: String) = "reliability_fixture_$name"
+    override fun getApplicationContext(): Context = this
+    override fun getSharedPreferences(name: String, mode: Int) =
+        baseContext.getSharedPreferences(fixture(name), mode)
+    override fun getDatabasePath(name: String) = baseContext.getDatabasePath(fixture(name))
+    override fun deleteDatabase(name: String) = baseContext.deleteDatabase(fixture(name))
+    override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?) =
+        baseContext.openOrCreateDatabase(fixture(name), mode, factory)
+    override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?,
+                                      errorHandler: DatabaseErrorHandler?) =
+        baseContext.openOrCreateDatabase(fixture(name), mode, factory, errorHandler)
+
+    fun reset() {
+        deleteDatabase("capture.db")
+        check(getSharedPreferences("draft", MODE_PRIVATE).edit().clear().commit())
+        check(getSharedPreferences("credentials", MODE_PRIVATE).edit().clear().commit())
+    }
+}
+
+/** Synthetic fixtures only. Never targets the production package or connects to Yuque. */
 class ReliabilityRunner : Instrumentation() {
-    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
+    private var interruption: String? = null
+
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        interruption = arguments?.getString("interruption")
+        start()
+    }
     override fun onStart() {
         val report = Bundle()
-        val ctx = targetContext
-        if (ctx.packageName != "com.weepwood.yuquecapture.debug") {
+        if (targetContext.packageName != "com.weepwood.yuquecapture.debug") {
             report.putString("stream","\nRefused non-test package\n")
             finish(Activity.RESULT_CANCELED,report)
+            return
+        }
+        val ctx = FixtureContext(targetContext)
+        interruption?.let { phase ->
+            val result = runCatching {
+                if (phase.startsWith("recover-")) {
+                    verifyInterruption(ctx,phase.removePrefix("recover-"))
+                    ctx.reset()
+                } else {
+                    ctx.reset()
+                    awaitInterruption(ctx,phase) {
+                        sendStatus(1,Bundle().apply { putString("stream","READY $phase") })
+                    }
+                }
+            }
+            report.putString("stream",if (result.isSuccess) "PASS $phase" else
+                "FAIL $phase: ${result.exceptionOrNull()?.javaClass?.simpleName}")
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
             return
         }
         val tests = listOf<Pair<String,() -> Unit>>(
@@ -24,31 +71,138 @@ class ReliabilityRunner : Instrumentation() {
             "migration-v5" to { migration(ctx,5) },
             "migration-v6" to { migration(ctx,6) },
             "migration-v7" to { migration(ctx,7) },
+            "migration-v8" to { migration(ctx,8) },
+            "migration-v9" to { migration(ctx,9) },
+            "receipt-progress" to { receiptProgress(ctx) },
+            "account-migration" to { accountMigration(ctx) },
+            "account-claims" to { accountClaims(ctx) },
+            "keystore-binding-and-rotation" to { bindingAndRotation(ctx) },
+            "account-pause" to { accountPause(ctx) },
+            "retry-consent" to { retryConsent(ctx) },
             "remote-removal" to { remoteRemoval(ctx) },
+            "undo-local-removal" to { undoLocalRemoval(ctx) },
             "slug-receipt" to { slugReceipt(ctx) },
             "create-receipt" to { receipt(ctx) },
             "manual-reconciliation" to { reconcile(ctx) },
+            "long-review-comparison" to { longComparison(ctx) },
             "durable-queue" to { queue(ctx) },
             "unresolved-history-budget" to { historyBudget(ctx) },
             "partial-cache" to { cache(ctx) },
+            "large-local-text" to { largeLocalText(ctx) },
+            "large-cache-text" to { largeCacheText(ctx) },
+            "atomic-feed-cache" to { atomicFeedCache(ctx) },
             "draft-recovery" to { draft(ctx) },
-            "offline-interruption" to { offline(ctx) }
+            "stale-editor" to { staleEditor(ctx) },
+            "shortcut-package" to { shortcutPackage(ctx) },
+            "offline-interruption" to { offline(ctx) },
+            "local-review-pagination" to { localReviewPagination(ctx) },
+            "deep-review-pagination" to { deepReviewPagination(ctx) },
+            "offline-search" to { searchContracts(ctx) },
+            "search-pagination" to { searchPagination(ctx) },
+            "feed-wire-contract" to { feedWireContract() },
+            "https-post-and-recovery" to { postAndRecovery(ctx) },
+            "https-rejection-and-resume" to { rejectionAndResume(ctx) },
+            "https-read-only-receipt" to { readOnlyReceipt(ctx) },
+            "https-invalid-read" to { invalidRead() },
+            "update-metadata" to { updateMetadata() },
+            "https-invalid-acknowledgment" to { invalidAcknowledgment(ctx) },
+            "backup-round-trip" to { archiveRoundTrip(ctx) },
+            "private-input-mask" to { privateInputMask(ctx) },
+            "backup-v1-interoperability" to { archiveInteroperability(ctx) },
+            "backup-capacity" to { archiveCapacity(ctx) },
+            "backup-restore-local-only" to { restoreLocalOnly(ctx) },
+            "backup-transaction-rolls-back" to { restoreRollsBack() }
         )
         val messages = mutableListOf<String>()
         var failed = 0
         for((name,test) in tests) {
             try {
-                ctx.deleteDatabase("capture.db")
-                ctx.getSharedPreferences("draft",Context.MODE_PRIVATE).edit().clear().commit()
+                ctx.reset()
+                sendStatus(1,Bundle().apply { putString("stream","RUN $name\n") })
                 test()
                 messages.add("PASS $name")
             } catch(t: Throwable) {
                 failed++
-                messages.add("FAIL $name: ${t.javaClass.simpleName}: ${t.message}")
+                val origin = t.stackTrace.firstOrNull { it.className.startsWith("com.weepwood.") }
+                messages.add("FAIL $name: ${t.javaClass.simpleName} at $origin")
             }
         }
+        ctx.reset()
         report.putString("stream","\n"+messages.joinToString("\n")+"\nReliability: ${tests.size-failed}/${tests.size} passed\n")
         finish(if(failed==0) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
+    }
+    private fun privateInputMask(ctx: Context) {
+        var failure: Throwable? = null
+        runOnMainSync {
+            failure = runCatching {
+                val field = android.widget.EditText(ctx).apply { privateInput() }
+                check(!field.isSaveEnabled && !field.isImportantForAutofill)
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    check(field.importantForContentCapture == android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO)
+                }
+                check(field.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+                check(field.transformationMethod is android.text.method.PasswordTransformationMethod)
+                check(field.createAccessibilityNodeInfo().isPassword)
+            }.exceptionOrNull()
+        }
+        failure?.let { throw it }
+    }
+
+    private fun longComparison(ctx: Context) {
+        val original = LocalNote("local","📝手记\n".repeat(50000) + "原文结尾","uncertain",null,123L)
+        val cloud = CloudNote(999L,"开始\n" + "字".repeat(800000) + "云端结尾",456L)
+        val rows = ReviewComparison(ctx,original,cloud)
+        check((1 until rows.remoteHeader).joinToString("") { rows.getItem(it) } == original.body)
+        check((rows.remoteHeader + 1 until rows.count - 1).joinToString("") { rows.getItem(it) } == cloud.body)
+        var failure: Throwable? = null
+        runOnMainSync {
+            failure = runCatching {
+                val reader = rows.reader()
+                val exact = android.view.View.MeasureSpec.EXACTLY
+                reader.measure(android.view.View.MeasureSpec.makeMeasureSpec(940,exact),
+                    android.view.View.MeasureSpec.makeMeasureSpec(840,exact))
+                reader.layout(0,0,940,840)
+                check(reader.childCount in 1..6)
+                check(rows.getItem(0).startsWith("本地") && rows.getItem(rows.remoteHeader).startsWith("语雀"))
+                check((reader.getChildAt(1) as android.widget.TextView).isTextSelectable)
+                check(rows.getItem(rows.count - 1).contains("不发送"))
+            }.exceptionOrNull()
+        }
+        failure?.let { throw it }
+    }
+
+    private fun restoreLocalOnly(ctx: Context) {
+        Store(ctx).use { store ->
+            store.add("known", "newer local copy")
+            check(store.transition("known", "pending", "sending"))
+            check(store.transition("known", "sending", "sent", 99))
+        }
+        val records = listOf(
+            BackupRecord("known", "original backup copy", 10, "pending"),
+            BackupRecord("pending-note", "not uploaded", 11, "uncertain"),
+            BackupRecord("draft:synthetic", "unfinished draft", 0, "draft"),
+            BackupRecord("discarded-note", "hidden original", 12, "remote_deleted")
+        )
+        val first = LocalArchiveRepository.restore(ctx, records)
+        check(first == LocalArchiveRepository.ImportResult(4, 0, 1))
+        val replay = LocalArchiveRepository.restore(ctx, records)
+        check(replay == LocalArchiveRepository.ImportResult(0, 4, 0))
+        Store(ctx).use { store ->
+            check(!store.hasPending())
+            check(store.find("known")?.remoteId == 99L)
+            check(store.find("pending-note")?.state == "restored")
+            check(store.find("pending-note")?.remoteId == null)
+            check(store.find("discarded-note")?.state == "discarded")
+            check(store.list().filter { it.state == "restored" }.size == 3)
+        }
+    }
+    private fun restoreRollsBack() {
+        android.database.sqlite.SQLiteDatabase.create(null).use { db ->
+            db.execSQL("CREATE TABLE notes(id TEXT PRIMARY KEY, body TEXT CHECK(length(body)<12), created INTEGER, state TEXT)")
+            val records = listOf(BackupRecord("a", "good", 0, "draft"), BackupRecord("b", "blocked by constraint", 0, "draft"))
+            check(runCatching { LocalArchiveRepository.restoreTransaction(db, records) }.isFailure)
+            check(android.database.DatabaseUtils.queryNumEntries(db, "notes") == 0L)
+        }
     }
     private fun migration(ctx: Context,version: Int) {
         ctx.openOrCreateDatabase("capture.db",Context.MODE_PRIVATE,null).use { db ->
@@ -64,13 +218,25 @@ class ReliabilityRunner : Instrumentation() {
             if(version>=5) db.execSQL("CREATE TABLE sync_reconciliation(note_id TEXT PRIMARY KEY,remote_id INTEGER NOT NULL UNIQUE,confirmed_at INTEGER NOT NULL)")
             if(version>=6) { db.execSQL("ALTER TABLE notes ADD COLUMN diagnostic TEXT"); db.execSQL("ALTER TABLE notes ADD COLUMN receipt_id INTEGER") }
             if(version>=7) { db.execSQL("ALTER TABLE notes ADD COLUMN receipt_slug TEXT"); db.execSQL("ALTER TABLE notes ADD COLUMN response_shape TEXT") }
+            if(version>=8) db.execSQL("CREATE TABLE remote_presence(remote_id INTEGER PRIMARY KEY, checked_at INTEGER NOT NULL, presence TEXT NOT NULL)")
+            if (version >= 9) {
+                installAccountSchema(db,upgrading = true)
+                db.execSQL("UPDATE sync_account SET owner_id=17,credential='sealed',needs_original=0")
+                db.execSQL("INSERT INTO sync_pauses VALUES(429)")
+                db.execSQL("UPDATE cloud_cache SET pinned=1")
+            }
             db.version=version
         }
         Store(ctx).use { store ->
             check(store.find("legacy")?.body=="old text")
             check(store.find("legacy")?.failureCode==null)
-            check(store.writableDatabase.version==8)
+            check(store.writableDatabase.version==10)
             check(store.cachedCloud().size==if(version>=2) 1 else 0)
+            check(store.syncOverview().confirmedAt == null)
+            if (version >= 9) {
+                check(store.accountSnapshot().binding.owner == 17L && store.accountSnapshot().cipher == "sealed")
+                check(store.pausedCodes() == setOf(429) && store.cachedCloud().single().pinned)
+            }
         }
     }
     private fun remoteRemoval(ctx: Context) {

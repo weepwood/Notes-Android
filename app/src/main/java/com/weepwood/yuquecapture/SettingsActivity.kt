@@ -6,15 +6,24 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
-import android.text.InputType
 import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 
 class SettingsActivity : Activity() {
     private lateinit var connectionStatus: TextView
+    private lateinit var syncTitle: TextView
     private lateinit var syncStatus: TextView
+    private lateinit var syncGuidance: TextView
+    private lateinit var retry: Button
+    private lateinit var review: Button
+    private lateinit var removed: Button
+    private var overview: SyncOverview? = null
+    private var retryInProgress = false
     private lateinit var token: EditText
     private lateinit var verify: Button
+    private lateinit var rotate: Button
 
     private fun textLabel(value: String, size: Float = 14f, muted: Boolean = false, bold: Boolean = false) =
         TextView(this).apply {
@@ -65,10 +74,19 @@ class SettingsActivity : Activity() {
         account.addBlock(textLabel("Personal Token 仅在本机加密保存。当前支持单一语雀账户。",13f,true),10)
         token = EditText(this).apply {
             minimumHeight = dp(NotesDesign.TOUCH)
-            hint = "输入 Personal Token"; textSize = 15f
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            isSaveEnabled = false; isSingleLine = true
+            hint = "输入 Token"; textSize = 15f
+            privateInput()
+            setOnEditorActionListener { _,action,_ ->
+                if (action != EditorInfo.IME_ACTION_DONE) false else {
+                    if (verify.isEnabled) verifyConnection()
+                    true
+                }
+            }
+            // The system keyboard may display the last entered character briefly.
+            setOnFocusChangeListener { _,focused ->
+                if (focused) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
             setTextColor(palette.text); setHintTextColor(palette.muted)
             background = designRounded(palette.background,NotesDesign.CARD_RADIUS)
             setPadding(dp(12),dp(8),dp(12),dp(8))
@@ -76,35 +94,44 @@ class SettingsActivity : Activity() {
         account.addBlock(token)
         verify = designAction("验证并连接",true) { verifyConnection() }
         account.addBlock(verify)
+        rotate = designAction("更换同账号 Token",false) {
+            token.setText("")
+            val editing = token.visibility != View.VISIBLE
+            token.visibility = if (editing) View.VISIBLE else View.GONE
+            verify.text = if (editing) "验证并更换" else "验证连接"
+            rotate.text = if (editing) "取消更换" else "更换同账号 Token"
+            connectionStatus.text = if (editing) "仅允许更换为原语雀账号的 Token" else "已取消更换，原连接状态未变"
+        }
+        rotate.visibility = View.GONE
+        account.addBlock(rotate)
 
         val sync = section(body,"同步")
-        sync.addView(textLabel("本地优先 · 后台同步",18f,bold=true))
-        syncStatus = textLabel("查看同步状态…",14f,true)
-        sync.addBlock(syncStatus,8)
-        sync.addBlock(textLabel("仅重试服务器明确拒绝的记录。结果不确定的记录请在语雀核对，避免重复创建。",13f,true),10)
-        val retry = designAction("重试明确拒绝的记录",false) {
-            io.execute {
-                val result = runCatching {
-                    Store(applicationContext).use { it.retryBlocked() }
-                    SyncWorker.schedule(applicationContext)
-                }
-                runOnUiThread {
-                    if (!isDestroyed && !isFinishing) {
-                        Toast.makeText(this,if(result.isSuccess) "已安排重试" else "安排失败",Toast.LENGTH_SHORT).show()
-                        readSyncStatus()
-                    }
-                }
-            }
+        syncTitle = textLabel("正在读取同步状态…",18f,bold=true).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
+        sync.addView(syncTitle)
+        syncStatus = textLabel("",14f,true).apply { visibility = View.GONE }
+        sync.addBlock(syncStatus,8)
+        syncGuidance = textLabel("",13f,true).apply { visibility = View.GONE }
+        sync.addBlock(syncGuidance,8)
+        retry = designAction("按原因重试",false) {
+            overview?.takeIf { it.retryEnabled }?.let(::chooseRetry)
+        }.apply { visibility = View.GONE }
         sync.addBlock(retry)
-        sync.addBlock(designAction("查看待核对记录",false) {
+        review = designAction("查看待核对记录",false) {
             startActivity(Intent(this,ReconcileActivity::class.java))
-        })
-
-        sync.addBlock(designAction("已移除的本地记录",false) {
+        }.apply { visibility = View.GONE }
+        sync.addBlock(review)
+        removed = designAction("已移除的本地记录",false) {
             startActivity(Intent(this,ReconcileActivity::class.java).putExtra("removed",true))
+        }.apply { visibility = View.GONE }
+        sync.addBlock(removed)
+
+        val backup = section(body,"本地数据")
+        backup.addView(textLabel("加密备份包含本地小记和草稿。恢复的副本不会上传语雀。",13f,true))
+        backup.addBlock(designAction("备份与恢复",false) {
+            startActivity(Intent(this,ArchiveActivity::class.java))
         })
-        sync.addBlock(textLabel("云端删除请在语雀中操作。刷新后核验已上传记录；无法访问时保留本地原文，不会重新上传。",13f,true),10)
 
         val about = section(body,"关于")
         about.addView(textLabel("Notes · 小记",18f,bold=true))
@@ -115,7 +142,7 @@ class SettingsActivity : Activity() {
         lateinit var update: Button
         update = designAction("检查更新",false) {
             update.isEnabled = false
-            updateStatus.text = "正在检查 GitHub 发布版本…"
+            updateStatus.setText(R.string.checking_updates)
             networkIo.execute {
                 val result = runCatching { UpdateChecker.check(version) }
                 runOnUiThread {
@@ -126,15 +153,16 @@ class SettingsActivity : Activity() {
                         val release = result.getOrNull()
                         if (release == null) updateStatus.text = "当前已是最新版本"
                         else {
-                            updateStatus.text = "发现新版本 ${release.tag}"
+                            val available = getString(R.string.update_available,release.tag)
+                            updateStatus.text = available
                             AlertDialog.Builder(this)
-                                .setTitle("发现新版本 ${release.tag}")
+                                .setTitle(available)
                                 .setMessage("打开官方 GitHub Release 页面，下载 Notes.apk 后通过 Android 系统安装器更新。")
                                 .setNegativeButton("稍后",null)
                                 .setPositiveButton("查看发布") { _,_ ->
                                     runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(release.url))) }
                                         .onFailure { updateStatus.text = "无法打开浏览器" }
-                                }.show()
+                                }.showFor(this)
                         }
                     }
                 }
@@ -142,71 +170,243 @@ class SettingsActivity : Activity() {
         }
         about.addBlock(update)
         verify.isEnabled = false
+        token.isEnabled = false
         io.execute {
-            val result = runCatching { !TokenVault(applicationContext).read().isNullOrBlank() }
+            val result = runCatching { TokenVault(applicationContext).status() }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
-                verify.isEnabled = true
-                if (result.getOrDefault(false)) {
-                    connectionStatus.text = "已配置 · 可验证连接"
-                    connectionStatus.setTextColor(palette.accent)
-                    token.visibility = View.GONE
-                    verify.text = "验证连接"
-                } else connectionStatus.text = if(result.isFailure) "凭据读取失败" else "尚未连接"
+                val state = result.getOrNull()
+                when {
+                    state == null -> connectionStatus.text = "凭据状态读取失败，未更换连接"
+                    state.bound || state.hasLegacy -> {
+                        verify.isEnabled = true
+                        token.isEnabled = true
+                        rotate.visibility = if (state.canRotate) View.VISIBLE else View.GONE
+                        connectionStatus.text = when {
+                            state.bound -> "已绑定 · 可验证连接"
+                            state.canRotate -> "旧账号已保存身份，暂未联网。请验证原 Token 或更换同账号 Token。"
+                            else -> "旧账号暂未核验，已暂停联网。请先验证原 Token。"
+                        }
+                        connectionStatus.setTextColor(if (state.bound) palette.accent else palette.muted)
+                        token.visibility = View.GONE
+                        verify.text = if (state.bound) "验证连接" else "验证原 Token"
+                    }
+                    state.needsOriginal -> {
+                        connectionStatus.text = "未找到旧库的原凭据，已暂停联网。仍可在本机记录或加密备份。"
+                        verify.visibility = View.GONE
+                        token.visibility = View.GONE
+                    }
+                    else -> {
+                        connectionStatus.text = "尚未连接"
+                        token.isEnabled = true
+                        verify.isEnabled = true
+                    }
+                }
             }
         }
     }
 
-    private val syncListener: () -> Unit = { runOnUiThread { if (!isDestroyed && !isFinishing) readSyncStatus() } }
+    private fun chooseRetry(snapshot: SyncOverview) {
+        val options = snapshot.batches.map { it.option }.toMutableList()
+        if (snapshot.legacy > 0) options.add("历史拒绝 · ${snapshot.legacy} 条，逐条核对")
+        fun select(index: Int) {
+            val batch = snapshot.batches.getOrNull(index)
+            if (batch == null) {
+                showLegacyRefusal()
+                return
+            }
+            AlertDialog.Builder(this).setTitle(batch.reason.label)
+                .setMessage(batch.details)
+                .setNegativeButton("取消",null)
+                .setPositiveButton(if (batch.refused.isEmpty()) "解除暂停" else "确认重试") { _,_ ->
+                    retryRefusals(batch)
+                }.showFor(this)
+        }
+        if (options.size == 1) select(0)
+        else AlertDialog.Builder(this).setTitle("选择已解决的原因")
+            .setItems(options.toTypedArray()) { _,i -> select(i) }
+            .setNegativeButton("取消",null).showFor(this)
+    }
+
+    private fun showLegacyRefusal(after: Store.ReviewKey? = null) {
+        io.execute {
+            val result = runCatching { Store(applicationContext).use { it.legacyRefusal(after) } }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                val note = result.getOrNull()
+                if (note == null) {
+                    val message = if (result.isFailure) "读取历史记录失败" else "没有更多历史拒绝记录"
+                    Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(this).setTitle("核对历史拒绝记录")
+                    .setMessage("旧版本未记录拒绝原因。请先在语雀确认未创建，再仅重试这一条。\n\n" + note.body)
+                    .setNegativeButton("取消",null)
+                    .setNeutralButton("下一条") { _,_ -> showLegacyRefusal(Store.ReviewKey(note.created,note.id)) }
+                    .setPositiveButton("仅重试此条") { _,_ -> retryRefusals(null,note.id) }.showFor(this)
+            }
+        }
+    }
+
+    private fun retryRefusals(batch: RetryBatch?, legacyId: String? = null) {
+        if (retryInProgress) return
+        retryInProgress = true
+        retry.isEnabled = false
+        schedulerIo.execute {
+            val result = runCatching {
+                SyncWorker.withQueueLock {
+                    if (TokenVault(applicationContext).read().isNullOrBlank())
+                        return@withQueueLock "请先验证本机绑定的语雀账号"
+                    val (count,resumed) = Store(applicationContext).use { store ->
+                        if (batch == null) {
+                            val changed = store.retryLegacyRefusal(checkNotNull(legacyId))
+                            (if (changed) 1 else 0) to false
+                        } else {
+                            store.retryBlocked(batch.reason,batch) to batch.paused.isNotEmpty()
+                        }
+                    }
+                    if (count > 0 || resumed) SyncWorker.schedule(applicationContext)
+                    when {
+                        count > 0 -> "已将 $count 条小记转为待同步"
+                        resumed -> "已解除该原因的队列暂停"
+                        else -> "此类没有可重试的记录"
+                    }
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                retryInProgress = false
+                val message = result.getOrElse { failure ->
+                    if (failure is QueueChanged) "拒绝记录已变化，请重新确认" else "请检查队列状态后重试"
+                }
+                Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+                readSyncStatus()
+            }
+        }
+    }
+
+    private val refreshStatus = Runnable { readSyncStatus() }
+    private val syncListener: () -> Unit = {
+        runOnUiThread {
+            if (!isDestroyed && !isFinishing && syncTitle.isAttachedToWindow) {
+                syncTitle.removeCallbacks(refreshStatus)
+                syncTitle.postDelayed(refreshStatus,150)
+            }
+        }
+    }
     override fun onStart() { super.onStart(); noteChanges.add(syncListener); readSyncStatus() }
-    override fun onStop() { noteChanges.remove(syncListener); super.onStop() }
+    override fun onStop() {
+        noteChanges.remove(syncListener)
+        syncTitle.removeCallbacks(refreshStatus)
+        super.onStop()
+    }
 
     private fun readSyncStatus() {
         io.execute {
-            val result = runCatching { Store(applicationContext).use { it.stateCounts() to it.queuePaused() } }
+            val result = runCatching { Store(applicationContext).use { it.syncOverview() } }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 val snapshot = result.getOrNull()
-                syncStatus.text = if (snapshot == null) "状态读取失败" else {
-                    val (counts,paused) = snapshot
-                    listOf("sent" to "已同步","pending" to "待同步","sending" to "同步中","blocked" to "被拒绝","uncertain" to "待核对")
-                        .joinToString(" · ") { (key,title) -> "$title ${counts[key] ?: 0}" } +
-                        (if (paused) "\n队列已暂停 · 检查连接后手动重试" else "") +
-                        "\n云端移除或不可访问 ${(counts["remote_missing"] ?: 0)+(counts["remote_deleted"] ?: 0)} · 本地移除 ${counts["discarded"] ?: 0}"
-                }
+                overview = snapshot
+                syncTitle.text = snapshot?.title ?: "无法读取同步状态"
+                syncStatus.text = listOfNotNull(
+                    snapshot?.summary?.takeIf { it.isNotBlank() },
+                    snapshot?.confirmedAt?.let { getString(R.string.last_upload,noteTime(it)) }
+                ).joinToString("\n")
+                syncStatus.visibility = if (syncStatus.text.isEmpty()) View.GONE else View.VISIBLE
+                syncGuidance.text = snapshot?.guidance ?: "请稍后重新打开设置查看。"
+                syncGuidance.visibility = View.VISIBLE
+                retry.visibility = if (snapshot?.retryEnabled == true) View.VISIBLE else View.GONE
+                retry.isEnabled = !retryInProgress
+                val unresolved = snapshot?.uncertain ?: 0
+                review.text = getString(R.string.review_count,unresolved)
+                review.visibility = if (unresolved > 0) View.VISIBLE else View.GONE
+                val hidden = snapshot?.removed ?: 0
+                removed.text = getString(R.string.removed_count,hidden)
+                removed.visibility = if (hidden > 0) View.VISIBLE else View.GONE
             }
         }
     }
 
+    private fun setVerifying(busy: Boolean) {
+        verify.isEnabled = !busy
+        rotate.isEnabled = !busy
+        token.isEnabled = !busy
+    }
+
     private fun verifyConnection() {
-        val value = token.text.toString().trim()
+        val value = if (token.visibility == View.VISIBLE) token.text.toString().trim() else ""
         if (token.visibility == View.VISIBLE && value.isBlank()) {
-            connectionStatus.text = "请输入 Personal Token"; return
+            connectionStatus.setText(R.string.enter_token); return
         }
-        verify.isEnabled = false
+        setVerifying(true)
         connectionStatus.text = "正在验证…"
         networkIo.execute {
-            val result = runCatching {
-                val vault = TokenVault(applicationContext)
-                val old = vault.read()
-                val credential = if (value.isBlank()) checkNotNull(old) else value
-                check(old == null || old == credential) { "此版本不支持更换 Token" }
-                YuqueApi(credential).list()
-                if (old == null) {
-                    vault.save(credential)
-                    Store(applicationContext).use { it.retryBlocked() }
-                    SyncWorker.schedule(applicationContext)
-                }
-            }
+            val result = runCatching { TokenVault(applicationContext).verify(value) }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
-                verify.isEnabled = true
-                connectionStatus.text = if(result.isSuccess) "连接正常" else "连接失败，请检查网络或 Token 权限"
-                connectionStatus.setTextColor(if(result.isSuccess) palette.accent else palette.muted)
-                if(result.isSuccess) {
-                    token.setText(""); token.visibility = View.GONE; verify.text = "验证连接"
+                val proof = result.getOrNull()
+                if (proof == null) {
+                    connectionFailed(result.exceptionOrNull())
+                    return@runOnUiThread
                 }
+                val count = proof.previous.pending.size
+                if (count == 0) {
+                    activateConnection(proof,false)
+                    return@runOnUiThread
+                }
+                fun cancel() {
+                    setVerifying(false)
+                    connectionStatus.text = "未绑定账号，本地记录未上传"
+                }
+                AlertDialog.Builder(this).setTitle("确认待同步小记的归属")
+                    .setMessage("本机有 $count 条待同步小记。确认它们属于语雀账号 ${proof.owner} 并允许上传吗？待核对和仅本地的记录不会上传。")
+                    .setNegativeButton("暂不绑定") { _,_ -> cancel() }
+                    .setOnCancelListener { cancel() }
+                    .setPositiveButton("绑定并允许上传") { _,_ -> activateConnection(proof,true) }.showFor(this)
             }
         }
+    }
+
+    private fun activateConnection(proof: TokenVault.VerifiedConnection, consent: Boolean) {
+        connectionStatus.text = "正在保存连接…"
+        schedulerIo.execute {
+            val result = runCatching { TokenVault(applicationContext).activate(proof,consent) }
+            if (result.isSuccess) runCatching { SyncWorker.schedule(applicationContext) }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (result.isFailure) {
+                    connectionFailed(result.exceptionOrNull())
+                    return@runOnUiThread
+                }
+                setVerifying(false)
+                connectionStatus.text = "已验证并绑定账号 · 连接正常"
+                connectionStatus.setTextColor(palette.accent)
+                rotate.visibility = View.VISIBLE
+                rotate.setText(R.string.rotate_token)
+                token.setText(""); token.clearFocus(); token.visibility = View.GONE; verify.text = "验证连接"
+                readSyncStatus()
+            }
+        }
+    }
+
+    private fun connectionFailed(failure: Throwable?) {
+        setVerifying(false)
+        connectionStatus.text = when (failure) {
+            is AccountMismatch -> "账号不一致，未更换凭据"
+            is VerifyOriginal -> "请先验证原 Token，不能直接更换账号"
+            is OriginalCredentialMissing -> "未找到旧库的原凭据。仍可在本机记录或加密备份。"
+            is QueueChanged -> "待同步记录已变化，请重新验证并确认"
+            is YuqueReadFailure -> when (failure.code) {
+                401 -> "凭据未通过验证，请检查 Token 是否有效"
+                403 -> "语雀拒绝访问，请检查账号和小记读取权限"
+                429 -> "语雀请求过于频繁，请稍后再验证"
+                else -> "语雀暂时无法验证连接，请稍后重试"
+            }
+            is java.net.SocketTimeoutException -> "语雀连接超时，请稍后再验证"
+            is java.io.IOException -> "无法连接语雀，请检查网络后重试"
+            else -> "未完成账号验证或保存，请检查连接与凭据"
+        }
+        connectionStatus.setTextColor(palette.muted)
     }
 }

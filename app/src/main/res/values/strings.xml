@@ -1,1 +1,21 @@
-<resources><string name="app_name">Notes</string><string name="capture_shortcut">新建小记</string></resources>
+<resources>
+    <string name="app_name">Notes</string>
+    <string name="capture_close">关闭编辑窗口</string>
+    <string name="capture_hint">记录此刻的想法…</string>
+    <string name="capture_save">保存小记</string>
+    <string name="capture_save_short">保存</string>
+    <string name="capture_ready">本地优先 · 后台同步</string>
+    <string name="widget_capture">＋ 记录小记</string>
+    <string name="capture_shortcut">新建小记</string>
+    <string name="backup_import_result">已恢复 %1$d 条 · 跳过重复 %2$d 条 · 另存冲突 %3$d 条</string>
+    <string name="checking_updates">正在检查 GitHub 发布版本…</string>
+    <string name="update_available">发现新版本 %1$s</string>
+    <string name="enter_token">请输入 Personal Token</string>
+    <string name="rotate_token">更换同账号 Token</string>
+    <string name="verify_receipt">正在核验响应中的小记 ID…</string>
+    <string name="receipt_shape">响应结构为 %1$s</string>
+    <string name="review_guidance">请选择语雀中已存在的对应小记。相似正文仅供参考，找不到也可能已上传。</string>
+    <string name="review_count">查看待核对记录（%1$d）</string>
+    <string name="removed_count">已移除的本地记录（%1$d）</string>
+    <string name="last_upload">上次上传成功 %1$s</string>
+</resources>

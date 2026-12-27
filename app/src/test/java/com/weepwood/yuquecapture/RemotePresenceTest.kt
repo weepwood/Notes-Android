@@ -22,7 +22,7 @@ class RemotePresenceTest {
         assertEquals("sent",stateAfterObservation("sent",RemotePresence.UNKNOWN))
     }
     @Test fun removalRequiresStateSpecificCompareAndSet() {
-        for(state in listOf("pending","blocked","uncertain","remote_missing","remote_deleted"))
+        for(state in listOf("pending","blocked","uncertain","remote_missing","remote_deleted","restored"))
             assertTrue(canRemoveLocal(state))
         for(state in listOf("sending","sent","discarded")) assertFalse(canRemoveLocal(state))
     }
@@ -47,9 +47,77 @@ class RemotePresenceTest {
             assertEquals("remote_deleted",stateAfterObservation("remote_deleted",markerPresence(value)))
         }
     }
-    @Test fun listAndReceiptUseOneBasedPageNumbers() {
-        assertEquals("/notes?page=1&limit=20",notesPagePath(1))
-        assertEquals("/notes?page=3&limit=20",notesPagePath(3))
-        assertThrows(IllegalArgumentException::class.java) { notesPagePath(0) }
+    @Test fun paginationCountsOrdinaryWireRowsNotVisibleNetGrowth() {
+        val pages = NotesCursor()
+        assertEquals("/notes?offset=0&limit=20",notesPagePath(pages.offset))
+        assertTrue(pages.accept((1L..20L).toList(),true))
+        assertEquals(20,pages.offset)
+        // Failed HTTP calls don't call accept; retry requests the same offset.
+        val retry = notesPagePath(pages.offset)
+        assertFalse(pages.accept((1L..20L).toList(),true))
+        assertEquals(retry,notesPagePath(pages.offset))
+        assertTrue(pages.accept((21L..40L).toList(),true))
+        assertTrue(pages.accept((41L..45L).toList(),false))
+        assertEquals(45,pages.offset)
+        assertFalse(pages.more)
+    }
+
+    @Test fun shortPagesPinnedDuplicatesTombstonesAndEmptyResponses() {
+        val pages = NotesCursor()
+        // A pinned ID doesn't count until it is also in the ordinary stream.
+        assertTrue(pages.accept(listOf(1L,2L),true))
+        assertTrue(pages.accept(listOf(2L,3L),true)) // 2 removed, 3 added
+        assertEquals(4,pages.offset)
+        assertFalse(pages.accept(emptyList(),true))
+        assertFalse(pages.accept(listOf(1L,2L),true))
+        assertEquals(4,pages.offset)
+        assertTrue(pages.accept(emptyList(),false))
+        assertFalse(pages.more)
+        assertThrows(IllegalArgumentException::class.java) { notesPagePath(-1) }
+    }
+
+    @Test fun lateChecksCannotOverrideANewerPageOrRefresh() {
+        val checks = mapOf(7L to RemotePresence.UNAVAILABLE, 8L to RemotePresence.DELETED)
+        assertEquals(setOf(8L),freshChecks(1,1,setOf(7L),checks).keys)
+        assertTrue(freshChecks(1,2,emptySet(),checks).isEmpty())
+    }
+    @Test fun rateLimitKeepsLastPageAndRetryUsesIdenticalOffset() {
+        val cursor = NotesCursor()
+        val calls = mutableListOf<String>()
+        val displayed = linkedSetOf(3L) // pin, also on second page
+        fun load(code: Int, ordinary: List<Long>, deleted: Set<Long>, more: Boolean) {
+            calls.add(notesPagePath(cursor.offset))
+            if (code != 200 || !cursor.accept(ordinary, more)) return
+            displayed.addAll(ordinary)
+            displayed.removeAll(deleted)
+        }
+        load(200, listOf(1L,2L), emptySet(), true)
+        load(429, emptyList(), emptySet(), false)
+        assertEquals(setOf(1L,2L,3L), displayed)
+        assertTrue(cursor.more)
+        load(200, listOf(3L,4L,2L), setOf(2L), true)
+        assertEquals(calls[1],calls[2])
+        assertEquals(setOf(1L,3L,4L), displayed)
+        assertEquals(5,cursor.offset)
+        assertTrue(cursor.more)
+    }
+
+    @Test fun overlappingRefreshReschedulesOnlyTheLatestSuccessfulWalk() {
+        val sweeps = PresenceSweeps()
+        assertTrue(sweeps.start(1))
+        assertFalse(sweeps.start(2))
+        assertFalse(sweeps.start(3))
+        assertEquals(3,sweeps.finish(1,3))
+        assertTrue(sweeps.start(3))
+        assertNull(sweeps.finish(3,3))
+    }
+
+    @Test fun pendingSweepCannotRunIfAStillNewerRefreshFailed() {
+        val sweeps = PresenceSweeps()
+        assertTrue(sweeps.start(1))
+        assertFalse(sweeps.start(2))
+        assertNull(sweeps.finish(1,3))
+        assertTrue(sweeps.start(4))
+        assertNull(sweeps.finish(4,4))
     }
 }

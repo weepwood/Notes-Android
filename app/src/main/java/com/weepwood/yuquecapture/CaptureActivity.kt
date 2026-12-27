@@ -10,17 +10,20 @@ class CaptureActivity : Activity() {
     private lateinit var controller: CaptureController
     private var fromFeed = false
     private var incoming: String? = null
+    private var selection: DraftSelection? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        setContentView(R.layout.activity_capture)
-        insets(findViewById(R.id.root),NotesDesign.CARD_PADDING)
-        findViewById<LinearLayout>(R.id.root).setBackgroundColor(palette.background)
+        DraftJournal.prepare(applicationContext)
+        val root = FrameLayout(this).apply { setBackgroundColor(palette.card) }
+        val panel = layoutInflater.inflate(R.layout.activity_capture,root,false) as CapturePanel
+        root.addView(panel)
+        setContentView(root)
+        insets(root,0)
         fromFeed = state?.getBoolean("from_feed") ?: intent.getBooleanExtra("from_feed",false)
         incoming = if(state == null) sharedText(intent) else null
-        controller = CaptureController(this,findViewById(R.id.editor),findViewById(R.id.save),
-            findViewById(R.id.status),::returnFromEditor)
-        findViewById<Button>(R.id.history).setOnClickListener { returnFromEditor() }
+        selection = DraftSelection.read(state)
+        controller = panel.bind(this,false,::returnFromEditor)
         findViewById<EditText>(R.id.editor).postDelayed({
             schedulerIo.execute { runCatching { SyncWorker.schedule(applicationContext) } }
         },700)
@@ -28,10 +31,12 @@ class CaptureActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        controller.activate(incoming)
+        controller.activate(incoming,selection)
+        selection = null
         incoming = null
     }
     override fun onStop() {
+        selection = controller.selection()
         controller.deactivate()
         super.onStop()
     }
@@ -58,6 +63,7 @@ class CaptureActivity : Activity() {
     }
     override fun onSaveInstanceState(out: Bundle) {
         out.putBoolean("from_feed",fromFeed)
+        (selection ?: controller.selection()).save(out)
         super.onSaveInstanceState(out)
     }
 }

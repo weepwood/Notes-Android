@@ -1,7 +1,10 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_capture" android:orientation="horizontal" android:gravity="center"
-    android:background="@drawable/widget_bg" android:padding="12dp"
+    android:background="@drawable/widget_bg" android:paddingHorizontal="8dp" android:paddingVertical="4dp"
     android:layout_width="match_parent" android:layout_height="match_parent">
-    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:text="＋ 记录小记" android:textColor="#FFFFFF" android:textSize="16sp" android:textStyle="bold"/>
+    <TextView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center" android:maxLines="1"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12dp"
+        android:autoSizeMaxTextSize="16sp" android:autoSizeStepGranularity="1dp"
+        android:text="@string/widget_capture" android:textColor="#FFFFFF" android:textStyle="bold"/>
 </LinearLayout>

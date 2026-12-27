@@ -26,13 +26,21 @@ class SyncWorker(context: Context,params: WorkerParameters) : Worker(context,par
     }
     companion object {
         private val gate = ReentrantLock()
+        internal fun <T> withQueueLock(action: () -> T): T {
+            gate.lock()
+            try { return action() } finally { gate.unlock() }
+        }
         private const val MAX_BATCH = 20
         fun schedule(context: Context) {
             // Recover a process-death residue even with no network or configured credential.
-            if (gate.tryLock()) {
-                try { Store(context).use { it.recoverInterrupted() } } finally { gate.unlock() }
+            val authorizedWork = Store(context).use { store ->
+                if (gate.tryLock()) {
+                    try { store.recoverInterrupted() } finally { gate.unlock() }
+                }
+                store.hasPending() && !store.queuePaused() && store.accountSnapshot().binding.owner != null
             }
-            if (!Store(context).use { it.hasPending() && !it.queuePaused() }) return
+            // Offline recovery is unconditional. Upload scheduling waits for an authorized library.
+            if (!authorizedWork) return
             val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
             val manager = WorkManager.getInstance(context)
             val periodic = PeriodicWorkRequestBuilder<SyncWorker>(15,TimeUnit.MINUTES)

@@ -25,6 +25,7 @@ internal fun syncStateLabel(state: String, code: Int?): String = when(state) {
     "sent" -> "已同步"
     "pending" -> "待同步"
     "sending" -> "同步中"
+    "restored" -> "仅本机"
     "blocked" -> when(code) {
         401,403 -> "连接权限异常 · 请检查设置"
         404 -> "语雀接口不可用 · 请检查设置"

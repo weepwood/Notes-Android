@@ -18,7 +18,7 @@ internal fun stateAfterObservation(state: String,presence: RemotePresence): Stri
     }
 
 internal fun canRemoveLocal(state: String): Boolean =
-    state in setOf("pending","blocked","uncertain","remote_missing","remote_deleted")
+    state in setOf("pending","blocked","uncertain","remote_missing","remote_deleted","restored")
 
 // A numeric cast would silently turn e.g. 7.9 into a different note's ID.
 internal fun strictRemoteId(value: Any?): Long? = when(value) {
@@ -41,9 +41,53 @@ internal fun markerPresence(marker: Any?): RemotePresence {
     }
 }
 
-// Yuque CLI specifies page; the official MCP adapter documents offset on the wire.
-// Preserve the existing contract until an isolated account confirms cursor behavior.
-internal fun notesPagePath(page: Int): String {
-    require(page > 0)
-    return "/notes?page=$page&limit=20"
+// Official MCP uses offset/limit. Only ordinary wire rows consume this cursor.
+internal fun notesPagePath(offset: Int): String {
+    require(offset >= 0)
+    return "/notes?offset=$offset&limit=20"
 }
+
+internal class NotesCursor {
+    var offset = 0
+        private set
+    var more = true
+        private set
+    private val seen = hashSetOf<Long>()
+
+    // A failed request never calls accept. A repeated page must not skip unseen rows.
+    fun accept(ids: List<Long>, hasMore: Boolean): Boolean {
+        if (!more || ids.size > Int.MAX_VALUE - offset) return false
+        if ((ids.isNotEmpty() || hasMore) && ids.all { it in seen }) return false
+        seen.addAll(ids)
+        offset += ids.size
+        more = hasMore
+        return true
+    }
+}
+
+/** Main-thread coordinator: one active check and at most one latest-generation handoff. */
+internal class PresenceSweeps {
+    private var active: Int? = null
+    private var queued: Int? = null
+
+    fun start(generation: Int): Boolean {
+        if (active != null) {
+            if (active != generation) queued = generation
+            return false
+        }
+        active = generation
+        return true
+    }
+
+    fun finish(generation: Int, current: Int): Int? {
+        if (generation != active) return null
+        active = null
+        val next = queued
+        queued = null
+        return next?.takeIf { it == current }
+    }
+}
+
+internal fun freshChecks(start: Int, current: Int, listed: Set<Long>,
+                         observations: Map<Long,RemotePresence>): Map<Long,RemotePresence> =
+    if (start != current) emptyMap() else observations.filterKeys { it !in listed }

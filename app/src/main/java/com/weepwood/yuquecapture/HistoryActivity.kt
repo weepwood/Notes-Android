@@ -1,45 +1,48 @@
 package com.weepwood.yuquecapture
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.app.Dialog
 import android.os.Handler
 import android.os.Looper
-import android.graphics.drawable.ColorDrawable
-import android.net.Uri
-import android.text.TextUtils
-import android.text.method.LinkMovementMethod
-import android.view.MotionEvent
-import android.view.ViewConfiguration
-import kotlin.math.abs
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
-import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.*
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 /** Launcher feed. The capture Activity remains a separate fast path for system shortcuts. */
 class HistoryActivity : Activity() {
-    private var page = 1
+    private val repository by lazy { FeedRepository(applicationContext) }
+    private lateinit var connect: Button
+    private lateinit var feedFrame: FrameLayout
+    private var welcome: FeedWelcome? = null
+    private var hasDraft = false
+    private lateinit var capture: Button
+    private var cursor = NotesCursor()
+    private val listed = hashSetOf<Long>()
+    private companion object {
+        val presenceIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val renderIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+    }
+    @Volatile private var renderVersion = 0
+    private var revealTop = false
     private var generation = 0
     private var loading = false
     private var hasMore = false
     private var localRows = emptyList<LocalNote>()
     private val cloudRows = linkedMapOf<Long,CloudNote>()
+    private val sentTimes = hashMapOf<Long,Long>()
+    private val sweeps = PresenceSweeps()
+    private var notice = ""
+    private var pageReady = false
+    private var restoreAnchor: FeedAnchor? = null
+    private data class RetainedFeed(
+        val notes: List<CloudNote>,val times: Map<Long,Long>,val reading: ReadingAnchor?
+    )
     private lateinit var status: TextView
     private lateinit var list: ListView
-    private lateinit var adapter: FeedAdapter
+    private lateinit var adapter: NoteCardAdapter
     private lateinit var more: TextView
     private lateinit var root: FrameLayout
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -50,19 +53,13 @@ class HistoryActivity : Activity() {
         mainHandler.postDelayed(reloadAfterChange,100)
     }
     private var firstResume = true
-    private var dragX = 0f
-    private var dragY = 0f
-    private var pullEligible = false
-    private var pullTriggered = false
-    private var resetToTop = false
+    private lateinit var refreshLayout: FeedRefreshLayout
+    private var needsConnection = false
     private var failedPage = false
-    private var feedStatus = ""
     private var refreshQueued = false
     private var captureSheet: CaptureSheet? = null
-    private var restoreCapture = false
-    private val dark get() = palette.dark
+    private var suspendedEditor: DraftSelection? = null
     private val backgroundColor get() = palette.background
-    private val cardColor get() = palette.card
     private val mainColor get() = palette.text
     private val mutedColor get() = palette.muted
 
@@ -77,18 +74,43 @@ class HistoryActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20),dp(8),dp(12),dp(8))
         }
-        header.addView(TextView(this).apply {
+        val title = TextView(this).apply {
             isAccessibilityHeading = true; minimumHeight = dp(NotesDesign.TOUCH)
             text = "小记"; textSize = 27f; setTextColor(mainColor); gravity = Gravity.CENTER_VERTICAL
             setTypeface(null,Typeface.BOLD)
-        },LinearLayout.LayoutParams(0,-2,1f).apply { gravity = Gravity.CENTER_VERTICAL })
+        }
+        header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
+        connect = designAction("连接语雀",false) {
+            startActivity(Intent(this,SettingsActivity::class.java))
+        }.apply {
+            visibility = View.GONE
+            textSize = 14f
+            minWidth = 0
+            minimumWidth = 0
+            background = designRipple(Color.TRANSPARENT)
+            // Give the title and the two 48dp actions priority on narrow, large-font screens.
+            val room = dp(resources.configuration.screenWidthDp - 32 - 96) - title.paint.measureText("小记")
+            if (room < paint.measureText("连接语雀") + paddingLeft + paddingRight) {
+                text = "连接"
+                contentDescription = "连接语雀"
+                setPadding(dp(6),paddingTop,dp(6),paddingBottom)
+            }
+        }
+        header.addView(connect,LinearLayout.LayoutParams(-2,-2))
+        header.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_search)
+            setColorFilter(mainColor)
+            contentDescription = "搜索小记"
+            background = designRipple(Color.TRANSPARENT,24)
+            setOnClickListener { startActivity(Intent(this@HistoryActivity,SearchActivity::class.java)) }
+        },LinearLayout.LayoutParams(dp(48),dp(48)))
         val menu = ImageButton(this).apply {
             setImageResource(R.drawable.ic_more); setColorFilter(mainColor)
             contentDescription = "更多选项"
-            background = ripple(Color.TRANSPARENT,24)
+            background = designRipple(Color.TRANSPARENT,24)
             setOnClickListener { anchor ->
                 PopupMenu(this@HistoryActivity,anchor).apply {
-                    menu.add("刷新")
+                    menu.add("刷新").isEnabled = !loading
                     menu.add("设置")
                     setOnMenuItemClickListener { item ->
                         if (item.title == "刷新") refresh()
@@ -107,7 +129,13 @@ class HistoryActivity : Activity() {
             minimumHeight = dp(NotesDesign.TOUCH)
             textSize = 13f; setTextColor(mutedColor); gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20),0,dp(20),dp(6)); visibility = View.GONE
-            setOnClickListener { if(!loading) { if(failedPage) loadPage() else refresh() } }
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setOnClickListener {
+                if (!loading) {
+                    if (needsConnection) startActivity(Intent(this@HistoryActivity,SettingsActivity::class.java))
+                    else refresh()
+                }
+            }
         }
         column.addView(status,LinearLayout.LayoutParams(-1,-2))
         list = ListView(this).apply {
@@ -121,68 +149,53 @@ class HistoryActivity : Activity() {
         more = TextView(this).apply {
             gravity = Gravity.CENTER; textSize = 14f; setTextColor(mutedColor)
             setPadding(0,dp(12),0,dp(12)); text = ""
-            setOnClickListener { if (!loading) { if (hasMore || failedPage) loadPage() else refresh() } }
+            minimumHeight = dp(48)
+            isFocusable = true
+            setOnClickListener { if (!loading && (hasMore || failedPage)) loadPage() }
         }
         list.addFooterView(more,null,false)
-        list.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    dragX = event.x; dragY = event.y
-                    pullEligible = !list.canScrollVertically(-1) && !loading
-                    setPullReady(false)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dy = event.y - dragY
-                    val dx = abs(event.x - dragX)
-                    if (dx > ViewConfiguration.get(this).scaledTouchSlop && dx > abs(dy)) pullEligible = false
-                    val ready = pullEligible && !loading && dy > dp(72) && dy > dx * 1.5f && !list.canScrollVertically(-1)
-                    setPullReady(ready)
-                }
-                MotionEvent.ACTION_UP -> {
-                    val shouldRefresh = pullTriggered && !loading
-                    setPullReady(false)
-                    if (shouldRefresh) {
-                        pullEligible = false
-                        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-                        list.onTouchEvent(cancel)
-                        cancel.recycle()
-                        refresh()
-                        return@setOnTouchListener true
-                    }
-                }
-                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                    setPullReady(false)
-                    pullEligible = false
-                }
-            }
-            false
-        }
         // Footer is a child click target; keep rows recyclable and avoid a full ScrollView inflation.
-        adapter = FeedAdapter()
+        adapter = NoteCardAdapter(this)
         list.adapter = adapter
         list.setOnItemClickListener { _,_,position,_ ->
             adapter.rows.getOrNull(position)?.let(::openDetail)
         }
-        column.addView(list,LinearLayout.LayoutParams(-1,0,1f))
-        val add = ImageButton(this).apply {
-            contentDescription = "创建小记"
-            setImageResource(R.drawable.ic_tile)
-            setColorFilter(Color.WHITE)
-            scaleType = ImageView.ScaleType.CENTER
-            background = ripple(0xff287a55.toInt(),28)
+        refreshLayout = FeedRefreshLayout(this,list,{ !loading },{ refresh() })
+        feedFrame = FrameLayout(this).apply {
+            addView(refreshLayout,FrameLayout.LayoutParams(-1,-1))
+        }
+        column.addView(feedFrame,LinearLayout.LayoutParams(-1,0,1f))
+        capture = Button(this).apply {
+            textSize = 15f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minWidth = dp(56)
+            minimumWidth = dp(56)
+            minHeight = dp(56)
+            setPadding(dp(16),dp(6),dp(16),dp(6))
+            background = designRipple(0xff287a55.toInt(),28)
+            stateListAnimator = null
             elevation = dp(5).toFloat()
             setOnClickListener { showCaptureSheet() }
         }
-        root.addView(add,FrameLayout.LayoutParams(dp(56),dp(56),Gravity.BOTTOM or Gravity.END).apply {
-            marginEnd = dp(20); bottomMargin = dp(20)
+        showDraftAction(false)
+        root.addView(capture,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.END).apply {
+            marginEnd = dp(20)
+            bottomMargin = dp(20)
         })
-        list.setOnScrollListener(object : AbsListView.OnScrollListener {
-            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
-            override fun onScroll(view: AbsListView?, first: Int, visible: Int, total: Int) {
-                if (hasMore && !failedPage && !loading && visible > 0 && first+visible >= total-2) loadPage()
+        suspendedEditor = DraftSelection.read(state)
+        (lastNonConfigurationInstance as? RetainedFeed)?.let { retained ->
+            retained.notes.forEach { cloudRows[it.id] = it }
+            sentTimes.putAll(retained.times)
+            restoreReading = retained.reading
+        }
+        if (state != null) {
+            restoreAnchor = state.getString("feed_key")?.let { key ->
+                FeedAnchor(key,state.getLong("feed_remote").takeIf { it > 0 },
+                    state.getInt("feed_position"),state.getInt("feed_top"))
             }
-        })
-        restoreCapture = state?.getBoolean("capture_sheet") == true
+        }
         refresh()
         root.postDelayed({ schedulerIo.execute { runCatching { SyncWorker.schedule(applicationContext) } } },700)
     }
@@ -191,9 +204,12 @@ class HistoryActivity : Activity() {
         super.onStart()
         observingNotes = true
         noteChanges.add(noteListener)
-        reloadLocal()
+        readDraftAction()
+        if (!firstResume && loading) reloadLocal()
     }
     override fun onStop() {
+        // Android 10+ can save instance state *after* onStop has dismissed the dialog.
+        captureSheet?.takeIf { it.isShowing }?.let { suspendedEditor = it.currentSelection() }
         captureSheet?.dismiss()
         observingNotes = false
         noteChanges.remove(noteListener)
@@ -203,104 +219,196 @@ class HistoryActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if(restoreCapture) {
-            restoreCapture = false
-            root.post { if(!isFinishing && !isDestroyed) showCaptureSheet() }
+        if (suspendedEditor != null) root.post {
+            if (!observingNotes || isFinishing || isDestroyed) return@post
+            val selection = suspendedEditor ?: return@post
+            suspendedEditor = null
+            if (DraftJournal.read(applicationContext).id == selection.id) showCaptureSheet(selection)
         }
         if (firstResume) { firstResume = false; return }
-        refresh(preservePosition=true)
+        refresh()
     }
 
+    // Retain already-loaded pages across a rotation, not across process death.
+    override fun onRetainNonConfigurationInstance(): Any =
+        RetainedFeed(cloudRows.values.toList(),sentTimes.toMap(),detail?.retain() ?: restoreReading)
+
     override fun onSaveInstanceState(out: Bundle) {
-        out.putBoolean("capture_sheet",captureSheet?.isShowing == true)
+        (captureSheet?.currentSelection() ?: suspendedEditor)?.save(out)
+        (restoreAnchor ?: viewport())?.let { anchor ->
+            out.putString("feed_key",anchor.key)
+            anchor.remote?.let { out.putLong("feed_remote",it) }
+            out.putInt("feed_position",anchor.position)
+            out.putInt("feed_top",anchor.top)
+        }
         super.onSaveInstanceState(out)
     }
 
-    private fun showCaptureSheet() {
+    private fun showCaptureSheet(selection: DraftSelection? = null) {
         if(captureSheet?.isShowing == true || isFinishing || isDestroyed) return
         val atTop = !list.canScrollVertically(-1)
-        captureSheet = CaptureSheet(this,{ reloadLocal(revealNewest=atTop) },{ captureSheet=null })
+        captureSheet = CaptureSheet(this,selection,{ reloadLocal(revealNewest=atTop) }, {
+            captureSheet = null
+            readDraftAction()
+        })
         captureSheet?.show()
     }
 
     private fun reloadLocal(revealNewest: Boolean = false) {
         val current = generation
         io.execute {
-            val rows = runCatching { Store(applicationContext).use { it.list() } }.getOrNull()
+            val rows = runCatching { repository.local() }.getOrNull()
             runOnUiThread {
                 if (isDestroyed || generation != current || rows == null) return@runOnUiThread
-                if (localRows != rows) {
-                    localRows = rows
-                    render()
-                }
-                if(revealNewest) list.setSelection(0)
+                localRows = rows
+                render(revealNewest)
             }
         }
     }
 
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color); cornerRadius = dp(radius).toFloat()
+    private fun showDraftAction(draft: Boolean) {
+        hasDraft = draft
+        capture.text = if (draft) "继续写" else ""
+        capture.contentDescription = if (draft) "继续编辑草稿" else "创建小记"
+        capture.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            if (draft) R.drawable.ic_write else R.drawable.ic_tile,0,0,0
+        )
+        capture.compoundDrawablePadding = if (draft) dp(8) else 0
+        welcome?.describe(draft)
     }
-    private fun ripple(color: Int, radius: Int) = RippleDrawable(
-        ColorStateList.valueOf(0x22000000),rounded(color,radius),rounded(Color.WHITE,radius))
-    private fun setPullReady(ready: Boolean) {
-        if (ready == pullTriggered) return
-        pullTriggered = ready
-        renderStatus()
-    }
-    private fun message(text: String) {
-        feedStatus = text
-        renderStatus()
-    }
-    private fun renderStatus() {
-        // The temporary gesture hint must not overwrite a concurrent feed result.
-        val text = if (pullTriggered && !loading) "松开刷新" else feedStatus
-        status.text = text; status.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
-    }
-    private fun render() {
-        val first = list.firstVisiblePosition
-        val anchor = adapter.rows.getOrNull(first)?.key
-        val offset = list.getChildAt(0)?.top ?: 0
-        val nextRows = FeedModel.merge(localRows,cloudRows.values.toList())
-        if (adapter.rows == nextRows) { if(resetToTop) list.setSelection(0); return }
-        adapter.rows = nextRows
-        adapter.notifyDataSetChanged()
-        if (resetToTop) list.setSelection(0)
-        else if (anchor != null) {
-            val alternative = localRows.firstOrNull { "local:${it.id}" == anchor }?.remoteId?.let { "cloud:$it" }
-            val next = adapter.rows.indexOfFirst { it.key == anchor || it.key == alternative }
-            if (next >= 0) list.setSelectionFromTop(next,offset)
+
+    private fun readDraftAction() {
+        io.execute {
+            val draft = runCatching { DraftJournal.archiveDraft(applicationContext).state }.getOrNull()
+                ?: return@execute
+            val present = draft.body.isNotBlank() || draft.queued.isNotBlank()
+            runOnUiThread { if (observingNotes && !isDestroyed && present != hasDraft) showDraftAction(present) }
         }
     }
-    private fun refresh(preservePosition: Boolean = false) {
-        if(loading) { refreshQueued = true; return }
-        refreshQueued = false
-        generation++
-        resetToTop = !preservePosition
-        loading = true
-        hasMore = false
-        failedPage = false
-        page = 1
+
+    private fun message(issue: String) {
+        notice = issue
+        updateNotice(adapter.count)
+    }
+
+    private fun updateNotice(count: Int) {
+        val empty = showEmptyFeed(notice,pageReady,count,hasMore || failedPage)
+        // Most launches have notes. Inflate the illustration only if we actually need it.
+        if (empty && welcome == null) {
+            welcome = FeedWelcome(this).also {
+                it.describe(hasDraft)
+                feedFrame.addView(it,FrameLayout.LayoutParams(-1,-1).apply { bottomMargin = dp(84) })
+            }
+        }
+        welcome?.visibility = if (empty) View.VISIBLE else View.GONE
+        if (status.text != notice) status.text = notice
+        status.visibility = if (notice.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    private fun viewport(): FeedAnchor? {
+        if (!list.canScrollVertically(-1)) return null
+        val first = list.firstVisiblePosition
+        val row = adapter.rows.getOrNull(first) ?: return null
+        val remote = row.cloudId ?: row.localId?.let { id -> localRows.firstOrNull { it.id == id }?.remoteId }
+        return FeedAnchor(row.key,remote,first,list.getChildAt(0)?.top ?: 0)
+    }
+
+    private fun render(revealNewest: Boolean = false) {
+        // Sorting thousands of offline notes must not block typing or the SQLite writer.
+        val version = ++renderVersion
+        if (localRows.isEmpty() && cloudRows.isEmpty() && adapter.count == 0) {
+            revealTop = false
+            updateNotice(0)
+            return
+        }
         val current = generation
-        more.text = ""
-        message("正在刷新…")
-        io.execute {
-            val local = runCatching { Store(applicationContext).use { it.list() to it.cachedCloud() } }
+        val local = localRows
+        val remote = cloudRows.values.toList()
+        val times = sentTimes.toMap()
+        val previous = adapter.rows
+        revealTop = revealTop || revealNewest
+        renderIo.execute {
+            if (version != renderVersion) return@execute
+            val rows = FeedModel.merge(local,remote,times)
+            val changed = previous != rows
             runOnUiThread {
-                if (isDestroyed || generation != current) return@runOnUiThread
-                local.getOrNull()?.let { (rows,cache) ->
-                    localRows = rows
-                    cloudRows.clear()
-                    cache.forEach { cloudRows[it.id] = it }
-                    render()
+                if (version != renderVersion || current != generation || isDestroyed || isFinishing)
+                    return@runOnUiThread
+                // Read the viewport at delivery time, after any intervening user scroll.
+                val top = revealTop
+                revealTop = false
+                updateNotice(rows.size)
+                if (!changed) {
+                    if (top) list.setSelection(0)
+                    return@runOnUiThread
                 }
-                if (local.isFailure) message("本地读取失败")
-                loadPage(true)
+                val anchor = if (top) null else restoreAnchor ?: viewport()
+                adapter.rows = rows
+                adapter.notifyDataSetChanged()
+                if (rows.isEmpty()) return@runOnUiThread
+                restoreAnchor = null
+                if (anchor == null) list.setSelection(0)
+                else list.setSelectionFromTop(anchor.indexIn(rows),anchor.top)
             }
         }
     }
+    private fun refresh() {
+        if(loading) { refreshQueued = true; return }
+        refreshQueued = false
+        generation++
+        needsConnection = false
+        notice = ""
+        loading = true
+        hasMore = false
+        failedPage = false
+        cursor = NotesCursor()
+        listed.clear()
+        pageReady = false
+        updateNotice(adapter.count)
+        val current = generation
+        val visibleIds = cloudRows.keys.toList()
+        footer("")
+        refreshLayout.setRefreshing(true,initial = adapter.count == 0)
+        io.execute {
+            val snapshot = runCatching { repository.read(visibleIds) }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || isFinishing || generation != current) return@runOnUiThread
+                if (snapshot == null) {
+                    message("本地小记读取失败 · 点此重试")
+                    finishLoading()
+                    return@runOnUiThread
+                }
+                localRows = snapshot.local
+                sentTimes.clear()
+                sentTimes.putAll(snapshot.times)
+                // The disk cache is capped. Never replace a deeper, live viewport with it.
+                if (cloudRows.isEmpty()) snapshot.cache.forEach { cloudRows[it.id] = it }
+                connect.visibility = if (snapshot.connected) View.GONE else View.VISIBLE
+                pageReady = !snapshot.connected
+                render()
+                if (snapshot.connected) loadPage(true) else finishLoading()
+            }
+        }
+    }
+
+    private fun footer(label: String, enabled: Boolean = false) {
+        more.text = label
+        more.isEnabled = enabled
+        more.visibility = if (label.isEmpty()) View.GONE else View.VISIBLE
+    }
+    private fun pageFooter() {
+        val retained = cloudRows.keys.any { it !in listed }
+        footer(when {
+            retained && hasMore -> "继续读取 · 部分历史来自缓存"
+            hasMore -> "加载更多"
+            retained -> "部分历史来自缓存，尚未核验"
+            else -> ""
+        },hasMore)
+    }
+
     private fun finishLoading() {
         loading = false
+        refreshLayout.setRefreshing(false)
         if(refreshQueued && !isDestroyed && !isFinishing) root.post {
             if(refreshQueued && !loading && !isDestroyed && !isFinishing) refresh()
         }
@@ -309,68 +417,79 @@ class HistoryActivity : Activity() {
         if (loading && !first) return
         loading = true
         val current = generation
-        val requested = page
+        val requested = cursor.offset
         failedPage = false
-        more.text = if (requested == 1) "" else "加载中…"
-        if (requested == 1 && adapter.count == 0) message("正在读取小记…")
+        footer(if (requested == 0) "" else "加载中…")
+        if (requested == 0) refreshLayout.setRefreshing(true,initial = adapter.count == 0)
         networkIo.execute {
             val result = runCatching {
-                val token = TokenVault(applicationContext).read() ?: error("未连接语雀")
+                val token = try { TokenVault(applicationContext).read() } catch (_: Exception) { null }
+                    ?: throw CredentialUnavailable()
                 YuqueApi(token).list(requested)
             }
             runOnUiThread {
                 if (isDestroyed || generation != current) return@runOnUiThread
                 val data = result.getOrNull()
                 if (data == null) {
-                    hasMore = false; resetToTop = false
-                    failedPage = requested > 1
+                    hasMore = false
+                    failedPage = requested > 0
                     if(failedPage) {
-                        message("加载更多失败 · 点击重试")
-                        more.text = "重试加载更多"
+                        footer("重试加载更多",true)
                         finishLoading()
                         return@runOnUiThread
                     }
-                    message(if(result.exceptionOrNull()?.message == "未连接语雀") "尚未连接语雀 · 请在设置中连接" else if (cloudRows.isNotEmpty()) "云端读取失败 · 正在显示离线缓存 · 点击重试" else "云端读取失败 · 点击重试")
-                    more.text = ""
+                    val cause = result.exceptionOrNull()
+                    val code = (cause as? YuqueReadFailure)?.code
+                    needsConnection = cause is CredentialUnavailable || code == 401 || code == 403
+                    message(when {
+                        needsConnection -> "无法验证语雀连接 · 点此检查账号"
+                        code == 429 -> "语雀请求受限 · 稍后点此重试"
+                        cloudRows.isNotEmpty() -> "正在显示离线缓存 · 点此重试"
+                        else -> "云端读取失败 · 点此重试"
+                    })
+                    footer("")
                     finishLoading()
                     return@runOnUiThread
                 }
-                if (requested == 1) cloudRows.clear()
-                val before = cloudRows.size
-                data.notes.forEach { cloudRows[it.id] = it }
-                data.deletedIds.forEach { cloudRows.remove(it) }
-                val advanced = requested == 1 || cloudRows.size > before
-                val snapshot = cloudRows.values.toList()
+                if (!cursor.accept(data.ordinaryIds, data.more)) {
+                    hasMore = false
+                    failedPage = true
+                    if (requested == 0) message("未能读取第一页 · 点击重试")
+                    else footer("分页没有进展 · 重试本页",true)
+                    finishLoading()
+                    return@runOnUiThread
+                }
+                applyFeedPage(cloudRows,listed,data,first = requested == 0)
+                sentTimes.keys.retainAll(cloudRows.keys)
+                // Preserve any pin/time merged in memory, but only write the incoming page.
+                val snapshot = data.notes.mapNotNull { cloudRows[it.id] }
                 io.execute {
-                    runCatching { Store(applicationContext).use {
-                        it.cacheCloud(snapshot,complete = requested == 1 && !data.more)
-                        it.observeRemote(data.notes.associate { note -> note.id to RemotePresence.PRESENT } +
-                            data.deletedIds.associateWith { RemotePresence.DELETED })
-                    } }
-                    val latest = runCatching { Store(applicationContext).use { it.list() } }.getOrNull()
+                    val latest = runCatching {
+                        repository.commit(snapshot,data.deletedIds,requested == 0,data.more)
+                    }.getOrNull()
                     runOnUiThread {
                         if (isDestroyed || generation != current) return@runOnUiThread
-                        if (latest != null) localRows = latest
-                        hasMore = data.more && advanced
-                        page = if(data.more && !advanced) requested else requested+1
-                        failedPage = data.more && !advanced
-                        message(if(failedPage) "分页未取得新记录 · 点击重试" else if (localRows.isEmpty() && cloudRows.isEmpty()) "还没有小记，点击右下角开始记录" else "")
-                        more.text = if(failedPage) "重试加载更多" else if(hasMore) "加载更多" else ""
+                        latest?.let { (rows,times) ->
+                            localRows = rows
+                            sentTimes.putAll(times)
+                        }
+                        hasMore = cursor.more
+                        pageReady = true
+                        notice = if (latest == null) "已读取云端，本地更新失败 · 点击重试" else ""
+                        pageFooter()
                         render()
-                        resetToTop = false
                         finishLoading()
-                        if(requested==1) verifyMissing(data.notes.map { it.id }.toSet()+data.deletedIds,current)
+                        if (requested == 0) verifyMissing(current)
                     }
                 }
             }
         }
     }
 
-    private var verifyingMissing=false
-    private fun verifyMissing(excluded: Set<Long>,current: Int) {
-        if(verifyingMissing) return
-        verifyingMissing=true
-        networkIo.execute {
+    private fun verifyMissing(current: Int) {
+        if (!sweeps.start(current)) return
+        val excluded = listed.toSet()
+        presenceIo.execute {
             val observations=linkedMapOf<Long,RemotePresence>()
             runCatching {
                 val token=TokenVault(applicationContext).read() ?: return@runCatching
@@ -384,152 +503,92 @@ class HistoryActivity : Activity() {
                     observations[id]=outcome
                     if(outcome==RemotePresence.UNKNOWN) break
                 }
-                Store(applicationContext).use { it.observeRemote(observations) }
             }
             runOnUiThread {
-                verifyingMissing=false
-                if(isDestroyed || generation!=current) return@runOnUiThread
-                observations.filterValues { it==RemotePresence.DELETED || it==RemotePresence.UNAVAILABLE }.keys.forEach { cloudRows.remove(it) }
-                reloadLocal()
-                render()
+                val next = sweeps.finish(current,generation)
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (next != null) verifyMissing(next)
+                if (generation != current) return@runOnUiThread
+                // Main-thread acceptance and the single SQLite executor order all writes:
+                // a later page either excludes this result or is persisted after it.
+                val accepted = freshChecks(current,generation,listed,observations)
+                if (accepted.isEmpty()) return@runOnUiThread
+                io.execute {
+                    val result = runCatching { repository.observe(accepted) }
+                    runOnUiThread deliver@{
+                        if (isDestroyed || isFinishing || current != generation) return@deliver
+                        val rows = result.getOrNull()
+                        if (rows == null) {
+                            if (notice.isBlank()) message("本地核验结果更新失败 · 点此重试")
+                            return@deliver
+                        }
+                        // A newer page can arrive while the database commits the sweep.
+                        for ((id,state) in freshChecks(current,generation,listed,accepted)) {
+                            if (state == RemotePresence.DELETED || state == RemotePresence.UNAVAILABLE) {
+                                cloudRows.remove(id)
+                                sentTimes.remove(id)
+                            }
+                        }
+                        localRows = rows
+                        if (!loading && !failedPage) pageFooter()
+                        render()
+                    }
+                }
             }
         }
+    }
+
+    private var detail: ReadingDialog? = null
+    private var restoreReading: ReadingAnchor? = null
+    private var opening = false
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        val saved = restoreReading ?: return
+        if (!hasFocus || opening || !observingNotes || isFinishing || isDestroyed) return
+        // A previously loaded cloud page may no longer fit in the bounded disk cache.
+        val id = saved.key.removePrefix("cloud:").toLongOrNull()
+        val cloud = id?.let { cloudRows[it] }
+        if (cloud == null) openStoredDetail(saved.key,saved)
+        else showDetail(FeedModel.merge(emptyList(),listOf(cloud),sentTimes).single(),saved)
     }
 
     private fun openDetail(row: FeedRow) {
-        val dialog = Dialog(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(cardColor,NotesDesign.CARD_RADIUS)
-            clipToOutline = true
-            setPadding(dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING))
+        if (opening || detail?.isShowing == true) return
+        if (row.key.startsWith("cloud:")) {
+            showDetail(row)
+            return
         }
-        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        heading.addView(TextView(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(NotesDesign.TOUCH)
-            text = "小记详情"; textSize = 20f; setTypeface(null,Typeface.BOLD); setTextColor(mainColor)
-        },LinearLayout.LayoutParams(0,-2,1f).apply { gravity = Gravity.CENTER_VERTICAL })
-        val close = ImageButton(this).apply {
-            contentDescription = "关闭"
-            setImageResource(R.drawable.ic_close)
-            setColorFilter(mainColor)
-            background = ripple(Color.TRANSPARENT,NotesDesign.CARD_RADIUS)
-            setOnClickListener { dialog.dismiss() }
-        }
-        heading.addView(close,LinearLayout.LayoutParams(dp(48),dp(48)))
-        content.addView(heading,LinearLayout.LayoutParams(-1,-2))
-        val metadata = listOf(time(row.created),row.status).filter { it.isNotBlank() }.joinToString(" · ")
-        if(metadata.isNotBlank()) content.addView(TextView(this).apply {
-            text = metadata; textSize = 12f; setTextColor(mutedColor)
-            setPadding(0,0,0,dp(12))
-        })
-        val scroll = object : ScrollView(this) {
-            override fun onMeasure(w: Int,h: Int) {
-                val maximum = (root.height * .58f).toInt().coerceAtLeast(dp(120))
-                val height = if (View.MeasureSpec.getMode(h)==View.MeasureSpec.UNSPECIFIED) maximum
-                    else minOf(View.MeasureSpec.getSize(h),maximum)
-                super.onMeasure(w,View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST))
-            }
-        }.apply { isFillViewport = false }
-        scroll.addView(TextView(this).apply {
-            text = row.styled(dark) { url ->
-                AlertDialog.Builder(this@HistoryActivity).setTitle("打开链接？")
-                    .setMessage(url).setNegativeButton("取消",null)
-                    .setPositiveButton("打开") { _,_ ->
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
-                            .onFailure { Toast.makeText(this@HistoryActivity,"无法打开链接",Toast.LENGTH_SHORT).show() }
-                    }.show()
-            }
-            textSize = 16f; setTextColor(mainColor)
-            setLineSpacing(dp(4).toFloat(),1f)
-            setTextIsSelectable(true)
-            movementMethod = LinkMovementMethod.getInstance()
-        },FrameLayout.LayoutParams(-1,-2))
-        content.addView(scroll,LinearLayout.LayoutParams(-1,-2))
-        row.reconcileId?.let { id ->
-            row.diagnosticText?.let { detail -> content.addView(TextView(this).apply {
-                text=detail; textSize=12f; setTextColor(mutedColor); setPadding(0,dp(12),0,0)
-            }) }
-            content.addView(designAction("核对同步结果",true) {
-                dialog.dismiss()
-                startActivity(Intent(this,ReconcileActivity::class.java).putExtra("local_id",id))
-            },actionBlock())
-        }
-        val actions=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
-        val copy = designAction("复制正文",false) {
-            val clip = android.content.ClipData.newPlainText("小记",row.body)
-            if(android.os.Build.VERSION.SDK_INT >= 33) clip.description.extras =
-                android.os.PersistableBundle().apply { putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true) }
-            getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
-            dialog.dismiss()
-        }
-        actions.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
-        if(row.localId!=null && row.localState!=null && canRemoveLocal(row.localState)) {
-            actions.addView(designAction("移除本地",false) {
-                confirmLocalRemoval(row.localId,row.localState) { dialog.dismiss(); reloadLocal() }
-            }.apply { setTextColor(if(dark) 0xffffa8a0.toInt() else 0xffad332d.toInt()) },
-                LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=dp(NotesDesign.ACTION_GAP) })
-        } else if(row.cloudId!=null) {
-            actions.addView(designAction("去语雀管理",false) {
-                dialog.dismiss()
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.yuque.com/dashboard/notes"))) }
-                    .onFailure { Toast.makeText(this,"无法打开语雀",Toast.LENGTH_SHORT).show() }
-            },LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=dp(NotesDesign.ACTION_GAP) })
-        }
-        content.addView(actions,actionBlock())
-        dialog.setContentView(content)
-        dialog.setCanceledOnTouchOutside(true)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dialog.show()
-        dialog.window?.setLayout(minOf(root.width-dp(NotesDesign.PAGE_MARGIN*2),dp(560)),ViewGroup.LayoutParams.WRAP_CONTENT)
+        openStoredDetail(row.key)
     }
 
-    private fun time(epoch: Long): String {
-        if (epoch <= 0) return ""
-        val zone = ZoneId.systemDefault()
-        val time = Instant.ofEpochMilli(epoch).atZone(zone)
-        val date = time.toLocalDate()
-        val today = LocalDate.now(zone)
-        val pattern = when(date) { today -> "'今天' HH:mm"; today.minusDays(1) -> "'昨天' HH:mm"; else -> "yyyy-MM-dd HH:mm" }
-        return time.format(DateTimeFormatter.ofPattern(pattern))
-    }
-    private data class RowViews(val body: TextView, val footer: TextView)
-
-    private inner class FeedAdapter : BaseAdapter() {
-        var rows = emptyList<FeedRow>()
-        override fun getCount() = rows.size
-        override fun getItem(position: Int) = rows[position]
-        override fun getItemId(position: Int) = position.toLong()
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val outer = convertView as? LinearLayout ?: LinearLayout(this@HistoryActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0,dp(5),0,dp(5))
-                val card = LinearLayout(this@HistoryActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = rounded(cardColor,NotesDesign.CARD_RADIUS)
-                    setPadding(dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING),dp(NotesDesign.CARD_PADDING))
+    private fun openStoredDetail(key: String, anchor: ReadingAnchor? = null) {
+        opening = true
+        io.execute {
+            val full = runCatching { repository.detail(key) }.getOrNull()
+            runOnUiThread {
+                opening = false
+                if (isDestroyed || isFinishing || !observingNotes) return@runOnUiThread
+                restoreReading = null
+                if (full != null) showDetail(full,anchor)
+                else {
+                    Toast.makeText(this,"暂时无法打开，请刷新后重试",Toast.LENGTH_SHORT).show()
+                    reloadLocal()
                 }
-                val body = TextView(this@HistoryActivity).apply {
-                    textSize = 16f; setTextColor(mainColor)
-                    setLineSpacing(dp(4).toFloat(),1f)
-                    maxLines = 10
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-                val footer = TextView(this@HistoryActivity).apply {
-                    textSize = 12f; setTextColor(mutedColor)
-                    setPadding(0,dp(16),0,0)
-                }
-                card.addView(body,LinearLayout.LayoutParams(-1,-2))
-                card.addView(footer,LinearLayout.LayoutParams(-1,-2))
-                addView(card,LinearLayout.LayoutParams(-1,-2))
-                tag = RowViews(body,footer)
             }
-            val (body,footer) = outer.tag as RowViews
-            val row = getItem(position)
-            body.text = row.styled(dark)
-            footer.text = listOf(time(row.created),row.status).filter { it.isNotBlank() }.joinToString(" · ")
-            footer.visibility = if(footer.text.isEmpty()) View.GONE else View.VISIBLE
-            return outer
         }
+    }
+
+    private fun showDetail(row: FeedRow, anchor: ReadingAnchor? = null) {
+        restoreReading = null
+        detail = showNoteDetail(row,anchor) { reloadLocal() }.also { current ->
+            current.setOnDismissListener { if (detail === current) detail = null }
+        }
+    }
+
+    override fun onDestroy() {
+        renderVersion++
+        detail?.dismiss()
+        super.onDestroy()
     }
 }

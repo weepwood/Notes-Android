@@ -4,28 +4,29 @@ import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
-data class CloudPage(val notes: List<CloudNote>,val more: Boolean,val deletedIds: Set<Long> = emptySet())
-class YuqueApi(private val token: String) {
-    // A corrupt or unexpectedly huge response cannot consume unbounded memory.
-    private fun readJson(conn: HttpsURLConnection): JSONObject =
-        conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-            val out = StringBuilder()
-            val buffer = CharArray(8192)
-            while(true) {
-                val count = reader.read(buffer)
-                if(count < 0) break
-                check(out.length + count <= 4_000_000) { "Notes response too large" }
-                out.append(buffer,0,count)
-            }
-            JSONObject(out.toString())
+internal class YuqueReadFailure(val code: Int) : java.io.IOException("HTTP $code")
+
+/** A 200 error envelope is not evidence for an empty library, a deletion, or a binding. */
+internal fun JSONObject.checkedData(): JSONObject {
+    val data = getJSONObject("data")
+    for (part in listOf(this,data)) check(!part.has("success") || part.opt("success") == true)
+    return data
+}
+
+class YuqueApi internal constructor(private val open: (String) -> HttpsURLConnection) {
+    // The production path alone has access to the credential. Test transports never receive it.
+    constructor(token: String) : this({ path ->
+        (URL("https://www.yuque.com/api/v2$path").openConnection() as HttpsURLConnection).apply {
+            setRequestProperty("X-Auth-Token",token)
         }
+    })
     private fun connection(path: String, method: String): HttpsURLConnection =
-        (URL("https://www.yuque.com/api/v2"+path).openConnection() as HttpsURLConnection).apply {
+        open(path).apply {
             requestMethod = method
             instanceFollowRedirects = false
+            useCaches = false
             connectTimeout = 10000; readTimeout = 15000
-            setRequestProperty("X-Auth-Token",token)
-            setRequestProperty("User-Agent","Notes/0.1")
+            setRequestProperty("User-Agent","Notes/Android")
             setRequestProperty("Accept","application/json")
         }
     fun create(body: String): UploadResult {
@@ -45,7 +46,7 @@ class YuqueApi(private val token: String) {
             phase = UploadDiagnostic.RESPONSE_LOST
             code = request.responseCode
             if(code in 200..299) {
-                val json = try { readJson(request) } catch (_: org.json.JSONException) {
+                val json = try { request.inputStream.readJsonObject(4_000_000) } catch (_: org.json.JSONException) {
                     return UploadResult(UploadState.UNCERTAIN,httpCode=code,diagnostic=UploadDiagnostic.INVALID_JSON)
                 }
                 CreateReceipt.parse(code,json)
@@ -61,8 +62,10 @@ class YuqueApi(private val token: String) {
     internal fun verifyReceipt(result: UploadResult,body: String,started: Long): UploadResult {
         if(result.state!=UploadState.UNCERTAIN || (result.receiptId==null && result.receiptSlug==null)) return result
         val receipt = runCatching {
-            result.receiptId ?: ReceiptLookup.resolve(checkNotNull(result.receiptSlug),page = { page ->
-                val data=listJson(page)
+            val cursor = NotesCursor()
+            result.receiptId ?: ReceiptLookup.resolve(checkNotNull(result.receiptSlug),page = { _ ->
+                val data=listJson(cursor.offset)
+                check(cursor.accept(ordinaryIds(data), data.getBoolean("has_more")))
                 val identities=buildList {
                     for(field in listOf("notes","pin_notes")) {
                         val arr=data.optJSONArray(field) ?: continue
@@ -79,7 +82,7 @@ class YuqueApi(private val token: String) {
         }.getOrNull()
         val verified=receipt!=null && runCatching {
             val item=detailJson(receipt)
-            val note=parseNote(item)
+            val note=decodeReview(item)?.note ?: return@runCatching false
             val content=item.optJSONObject("content")
             val source=content?.opt("source") as? String
             val slugMatches=result.receiptSlug==null || CreateReceipt.slug(item.opt("slug"))==result.receiptSlug
@@ -95,22 +98,35 @@ class YuqueApi(private val token: String) {
             result.copy(diagnostic=UploadDiagnostic.RECEIPT_NOT_VERIFIED,receiptId=receipt)
     }
 
-    private fun listJson(page: Int): JSONObject {
-        val conn=connection(notesPagePath(page),"GET")
-        try {
-            check(conn.responseCode==200) { "HTTP ${conn.responseCode}" }
-            val data=readJson(conn).getJSONObject("data")
-            check(data.optJSONArray("notes")!=null && data.opt("has_more") is Boolean)
-            return data
+    internal fun getData(path: String, limit: Int = 4_000_000): JSONObject {
+        val conn = connection(path,"GET")
+        return try {
+            val code = conn.responseCode
+            if (code != 200) throw YuqueReadFailure(code)
+            conn.inputStream.readJsonObject(limit).checkedData()
         } finally { conn.disconnect() }
     }
 
-    fun list(page: Int = 1): CloudPage {
-        val data = listJson(page)
+    private fun listJson(offset: Int): JSONObject =
+        getData(notesPagePath(offset)).also { data ->
+            check(data.optJSONArray("notes") != null && data.opt("has_more") is Boolean)
+        }
+
+    private fun ordinaryIds(data: JSONObject): List<Long> {
+        val rows = data.getJSONArray("notes")
+        return List(rows.length()) { noteId(rows.getJSONObject(it)) }
+    }
+
+    fun list(offset: Int = 0): CloudPage = decodePage(listJson(offset),offset)
+
+    internal fun decodePage(data: JSONObject, offset: Int): CloudPage {
+        require(offset >= 0)
+        check(data.optJSONArray("notes") != null && data.opt("has_more") is Boolean)
+        check(data.isNull("pin_notes") || data.optJSONArray("pin_notes") != null)
         val deletedIds=linkedSetOf<Long>()
         val notes = buildList {
             for (field in listOf("pin_notes","notes")) {
-                if (field == "pin_notes" && page != 1) continue
+                if (field == "pin_notes" && offset != 0) continue
                 val arr = data.optJSONArray(field) ?: continue
                 for(i in 0 until arr.length()) {
                     val item = arr.getJSONObject(i)
@@ -119,11 +135,12 @@ class YuqueApi(private val token: String) {
                         RemotePresence.PRESENT -> Unit
                         else -> error("Invalid deletion marker")
                     }
-                    add(parseNote(item))
+                    add(parseNote(item,pinned = field == "pin_notes"))
                 }
             }
-        }.distinctBy { it.id }
-        return CloudPage(notes.filterNot { it.id in deletedIds },data.optBoolean("has_more"),deletedIds)
+        }
+        val visible = distinctCloud(notes).values.filterNot { it.id in deletedIds }
+        return CloudPage(visible,data.getBoolean("has_more"),deletedIds,ordinaryIds(data))
     }
 
     private fun noteId(item: JSONObject): Long =
@@ -134,37 +151,41 @@ class YuqueApi(private val token: String) {
 
     internal fun presence(id: Long): RemotePresence {
         require(id>0)
-        val conn=connection("/notes/$id","GET")
         return try {
-            val code=conn.responseCode
-            if(code!=200) remotePresence(code)
-            else {
-                val item=readJson(conn).getJSONObject("data")
-                if (strictRemoteId(item.opt("id")) == id) deletionState(item) else RemotePresence.UNKNOWN
-            }
-        } catch (_: Exception) { RemotePresence.UNKNOWN } finally { conn.disconnect() }
+            val item = getData("/notes/$id")
+            if (strictRemoteId(item.opt("id")) == id) deletionState(item) else RemotePresence.UNKNOWN
+        } catch (failure: YuqueReadFailure) { remotePresence(failure.code) }
+        catch (_: Exception) { RemotePresence.UNKNOWN }
     }
     fun detail(id: Long): CloudNote = parseNote(detailJson(id))
+    internal fun review(id: Long): ReviewContent? = decodeReview(detailJson(id))
+
+    internal fun decodeReview(item: JSONObject): ReviewContent? {
+        if (deletionState(item) != RemotePresence.PRESENT) return null
+        val content = item.optJSONObject("content") ?: return null
+        fun value(key: String): String? = content.opt(key) as? String
+        return reviewContent(noteId(item),creationTime(item),value("format"),value("source"),
+            value("html"),item.opt("updated_at")?.toString())
+    }
+
     private fun detailJson(id: Long): JSONObject {
         require(id > 0)
-        val conn = connection("/notes/$id","GET")
-        try {
-            check(conn.responseCode == 200) { "HTTP ${conn.responseCode}" }
-            val item = readJson(conn).getJSONObject("data")
-            check(CreateReceipt.id(item.opt("id")) == id) { "Unexpected note identity" }
-            check(deletionState(item) == RemotePresence.PRESENT) { "Note unavailable" }
-            return item
-        } finally { conn.disconnect() }
+        val item = getData("/notes/$id")
+        check(CreateReceipt.id(item.opt("id")) == id) { "Unexpected note identity" }
+        check(deletionState(item) == RemotePresence.PRESENT) { "Note unavailable" }
+        return item
     }
-    private fun parseNote(item: JSONObject): CloudNote {
+    private fun parseNote(item: JSONObject, pinned: Boolean = false): CloudNote {
         val content = item.optJSONObject("content")
         fun value(key: String): String? = content?.opt(key) as? String
         val rendered = NoteText.render(value("format"),value("source"),value("html"),value("abstract"))
+        return CloudNote(noteId(item),rendered.text,creationTime(item),rendered.marks,pinned)
+    }
+
+    private fun creationTime(item: JSONObject): Long {
         val timestamp = item.optString("created_at")
-        val created = runCatching { java.time.Instant.parse(timestamp).toEpochMilli() }
+        return runCatching { java.time.Instant.parse(timestamp).toEpochMilli() }
             .recoverCatching { java.time.OffsetDateTime.parse(timestamp).toInstant().toEpochMilli() }
             .getOrDefault(0)
-        val id = noteId(item)
-        return CloudNote(id,rendered.text,created,rendered.marks)
     }
 }

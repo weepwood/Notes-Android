@@ -13,6 +13,9 @@ object NoteText {
     private val markup = Regex("""(?is)<(?:!doctype\s+html|/?(?:p|div|span|card|lake|html|body|h[1-6]|ul|ol|li|br|blockquote|pre|table|a|strong|em|b|i|img|code|script|style)(?:\s|/?>))""")
     private val ignored = setOf("script","style","head","iframe","object","embed","noscript","template")
     private val blocks = setOf("p","div","section","article","blockquote","h1","h2","h3","h4","h5","h6","pre")
+    private val whitespace = Regex("[\\r\\n\\t ]+")
+    private fun hidden(element: Element) = element.normalName() in ignored || element.hasAttr("hidden") ||
+        element.attr("aria-hidden").equals("true",true)
     fun display(format: String?, source: String?, html: String?, summary: String?): String =
         render(format,source,html,summary).text
 
@@ -52,7 +55,6 @@ object NoteText {
         val document = Jsoup.parseBodyFragment(raw)
         val out = StringBuilder()
         val marks = mutableListOf<NoteMark>()
-        val whitespace = Regex("[\\r\\n\\t ]+")
         fun mark(start: Int, end: Int, kind: String, target: String = "") {
             if (start < end) marks.add(NoteMark(start,end,kind,target))
         }
@@ -60,10 +62,10 @@ object NoteText {
             if (out.isEmpty()) return
             while (out.isNotEmpty() && (out.last() == ' ' || out.last() == '\t')) out.setLength(out.length - 1)
             var existing = 0
-            while (existing < out.length && out[out.length-1-existing] == '\n') existing++
+            while (existing < count && existing < out.length && out[out.length-1-existing] == '\n') existing++
             repeat((count-existing).coerceAtLeast(0)) { out.append('\n') }
         }
-        fun walk(node: Node, pre: Boolean = false, depth: Int = 0) {
+        fun walk(node: Node, pre: Boolean = false, depth: Int = 0, ordinal: Long? = null, itemStart: Int = -1) {
             require(depth <= 128) { "Note markup nesting too deep" }
             if (node is TextNode) {
                 val value = node.wholeText.replace('\u00a0',' ').replace("\u200b","").replace("\ufeff","")
@@ -77,7 +79,7 @@ object NoteText {
             }
             if (node !is Element) return
             val tag = node.normalName()
-            if (tag in ignored || node.hasAttr("hidden") || node.attr("aria-hidden").equals("true",true)) return
+            if (hidden(node)) return
             val card = node.attr("data-lake-card").ifBlank { node.attr("data-card-name") }
                 .ifBlank { if (tag == "card") node.attr("name") else "" }
             if (tag == "card" || card.isNotBlank()) {
@@ -109,19 +111,32 @@ object NoteText {
                 "hr" -> { line(2); out.append("——"); line(2); return }
                 "li" -> {
                     line()
-                    val parent = node.parent()
-                    if (parent?.normalName() == "ol") {
-                        val start = parent.attr("start").toIntOrNull() ?: 1
-                        val index = node.previousElementSiblings().count { it.normalName() == "li" }
-                        out.append("${start+index}. ")
-                    } else out.append("• ")
+                    if (ordinal != null) out.append(ordinal).append(". ") else out.append("• ")
                 }
                 "tr" -> line()
                 "td","th" -> if (node.previousElementSibling() != null) out.append("  |  ")
-                in blocks -> line(2)
+                in blocks -> if (out.length != itemStart) line(2)
             }
             val start = out.length
-            node.childNodes().forEach { walk(it,pre || tag == "pre",depth+1) }
+            val children = node.childNodes()
+            if (tag == "ol") {
+                // A counter belongs to its own list. Walking all earlier siblings for every
+                // item made long notes quadratic and counted hidden rows as visible ones.
+                val reversed = node.hasAttr("reversed")
+                var next = node.attr("start").trim().toIntOrNull()?.toLong()
+                    ?: if (reversed) children.count { it is Element && it.normalName()=="li" && !hidden(it) }.toLong()
+                    else 1L
+                for (child in children) {
+                    if (child is Element && child.normalName() == "li" && !hidden(child)) {
+                        next = child.attr("value").trim().toIntOrNull()?.toLong() ?: next
+                        walk(child,pre,depth+1,next)
+                        next += if (reversed) -1L else 1L
+                    } else walk(child,pre,depth+1)
+                }
+            } else {
+                val prefix = if (tag == "li") start else -1
+                for (child in children) walk(child,pre || tag == "pre",depth+1,itemStart = prefix)
+            }
             val end = out.length
             when (tag) {
                 "strong","b" -> mark(start,end,"bold")
@@ -135,7 +150,7 @@ object NoteText {
             }
             when (tag) {
                 "li","tr" -> line()
-                in blocks -> line(2)
+                in blocks -> line(if (itemStart >= 0) 1 else 2)
             }
         }
         document.body().childNodes().forEach { walk(it) }

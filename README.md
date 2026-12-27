@@ -7,50 +7,70 @@
 
 **[下载正式 APK](https://github.com/weepwood/Notes-Android/releases/latest)** · Android 10 (API 29) 及以上
 
-## 使用
+> **v0.3.0 升级提示**　请先另存重要的未同步原文，再用正式 APK 覆盖安装，保留原有数据。首次启动会将本地数据库升级至 v10，无法直接降级。详见[版本日志](CHANGELOG.md)。
 
-1. 安装 GitHub Releases 中的 Notes.apk。
-2. 打开设置，输入自己的语雀 Personal Token 并验证连接。
-3. 点击首页右下角加号，在底部浮层中记录；本地保存完成后自动关闭，后台同步不阻塞输入。
-4. 长按桌面图标、添加桌面组件或快捷设置磁贴，也可通过系统分享和选中文本快速记录。
+## 记下第一条小记
 
-设置内支持检查更新；正式版本使用同一签名，可覆盖安装而不清除数据。
+1. 点首页右下角的加号，写完后点「保存小记」。无需先连接语雀，看到「已保存到本地」就可以离开。
+2. 暂时没写完，关闭编辑窗口即可。下次点「继续写」接着编辑。桌面长按快捷方式、小组件、快捷设置磁贴和系统文字分享也能进入编辑器。
+3. 点右上角的搜索图标，按正文和状态查找。范围包括本机可见小记和最近缓存的语雀内容。搜索不会向语雀发送关键词，也不保存搜索历史。
+4. 需要同步时，点「连接语雀」或「更多选项 → 设置」，输入自己的语雀 Personal Token 并验证。首次绑定时若有待发小记，请核对账号和数量后再授权。
 
-## 功能
+## 如何判断小记是否已经上传
 
-- 原生卡片首页、下拉刷新、分页与离线缓存，支持系统深色模式。
-- 底部编辑浮层、草稿恢复、系统分享、桌面小组件和快捷设置磁贴。
-- Lake/HTML 正文的安全原生渲染，支持标题、粗体、斜体、引用、代码与链接；图片等复杂组件使用占位符。
-- SQLite 本地持久化、WorkManager 后台上传、远端 ID 去重。
-- 同步回执兼容、失败诊断、人工核对、云端存在性检查及本地移除记录。
-- Personal Token 由 Android Keystore AES-GCM 加密保存；不写入源码和日志。
+| 页面提示 | 下一步 |
+| --- | --- |
+| 待同步、同步中 | 原文已在本机。连接语雀后由系统安排后台上传，时间受网络和后台限制影响。 |
+| 被拒绝、同步已暂停 | 在设置里查看原因。确认问题已解决后，只重试对应类别。历史记录若缺少原因，需要逐条核对。 |
+| 待核对 | 语雀可能已经收到请求。打开详情对照原文和时间，确认后只关联已有的远端小记，应用不会自动重发。 |
+| 仅本机 | 从备份或手动移除记录恢复的副本不会进入上传队列。 |
+| 云端不存在或不可访问 | 在设置的「已移除的本地记录」查看原文。删除、修改语雀内容仍请前往语雀操作。 |
 
-## 同步边界
+同一份本地库只绑定一个语雀用户 ID。可以更换同账号 Token。旧版身份无法确认时暂停联网，本地记录和加密备份仍可用。不会把旧队列直接转给其他账号。
 
-本地保存与云端同步是不同的操作。未确认结果不会自动重复 POST，避免生成重复小记；可在设置中查看待核对记录。云端小记删除后，刷新时分批核验已绑定 ID；404/410 仅表示不存在或不可访问，不永久销毁本地原文。未发现公开的语雀小记 DELETE 接口，云端删除需在语雀完成。移除本地记录不会修改云端。
+## 备份与恢复
 
-目前支持单账户，不支持完整双向编辑、账户切换、永久清理或备份恢复。网络及 Android 后台限制会影响同步时效。卸载或清除应用数据可能丢失尚未同步的内容；正文未进行应用级加密。
+打开「设置 → 备份与恢复」，预览数量后设置口令，在系统文件选择器里保存。备份包含本地小记、已移除记录的原文、草稿和暂存分享，排除语雀凭据、云端缓存和同步诊断。**请单独保管口令，遗忘后无法找回。**
+
+- 恢复前会显示新增、重复和冲突数量。已有正文和当前草稿保留，同 ID 不同正文另存副本，已隐藏的记录仍然隐藏。
+- 导出中断时，文件选择器可能留下空文件。请另选文件名重新导出。若提示无法回读，先用「选择备份文件」打开并核对预览，无需点恢复。确认新备份可用后再处理旧文件。
+- 上限为 10,000 条，正文和元数据合计 8 MiB。普通备份写 v1，单条正文超过 1.5 MiB 时会提示使用 v2，恢复这类文件需要支持 v2 的应用。
+- 本机 SQLite 正文和草稿没有应用级加密。清除应用数据、卸载或换机前，请先备份并验证能打开文件。系统自动备份与设备迁移已排除应用私有数据。
+
+## 实现与边界
+
+- Kotlin 与原生 Android Views 实现卡片首页、底部编辑器、下拉刷新和分页。支持深色模式。长文按可见段落排版，搜索结果可以定位到首个匹配位置。
+- 云端缓存最多保留 200 条，首页也保留最近 200 条已同步的本地副本。搜索可以找出更早的本地记录。分页缺席不能证明远端删除。
+- Lake 和 HTML 渲染成原生文字样式，支持标题、列表、引用、代码和网页链接。图片与复杂组件显示占位符，打开链接前需要确认。
+- 本地采用 SQLite 和稳定的草稿 ID。WorkManager 只领取待发记录。Personal Token 由 Android Keystore 保护，语雀请求使用固定的 HTTPS 地址。
+- 当前支持读取和创建。暂未提供账号切换、完整双向编辑、永久清理或全量云端离线镜像。
 
 ## 开发与测试
 
-Kotlin + XML Views，Android SDK 35，Build Tools 35.0.0，Gradle 8.10.2，AGP 8.8.2，Kotlin 2.1.10，JDK 17（或兼容的 JDK 21）。不依赖 WebView、Compose 或自建后端。
-
-配置 JDK 与 Android SDK 环境后：
+使用 JDK 17 或 21、Android SDK 35、Build Tools 35.0.0 和项目自带的 Gradle Wrapper。设置 `JAVA_HOME`、`ANDROID_HOME` 后运行下面的命令。安装 SDK 时可使用 `scripts/setup-sdk.sh`，许可证需由本人阅读并决定是否接受。
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:assembleRelease :app:lintDebug
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+# 纯 Kotlin 策略与数据模型测试，无需 Android SDK
+./scripts/test-core.sh
+
+# 构建与静态检查
+./scripts/build-android.sh :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+
+# 只在指定的测试模拟器上运行，包含强行停止调试应用的恢复检查
+ANDROID_SERIAL=emulator-5554 ./scripts/test-android.sh
 ```
 
-macOS Homebrew 开发环境可使用 `scripts/setup-sdk.sh`、`scripts/android-env.sh` 与 `scripts/build-android.sh`。SDK 许可证需本人接受。使用 `scripts/test-core.sh` 运行不依赖 Android SDK 的核心 JVM 测试（需 JDK、Gradle 与网络）。调试包 applicationId 后缀为 .debug，与正式应用数据隔离。
+首次运行需要获取构建依赖。调试版显示为 Notes Test，包名带 `.debug`，与正式版数据隔离。设备测试使用独立的合成数据库、临时密钥和本机 HTTPS 服务，不需要语雀账号。
 
-- [可靠性设计与验收](docs/RELIABILITY.md)
+- [可靠性与恢复规则](docs/RELIABILITY.md)
 - [测试计划](docs/TEST_PLAN.md)
+- [分页、刷新与恢复验收](docs/PAGINATION_REFRESH_VALIDATION.md)
+- [后续优化](docs/OPTIMIZATION_ROADMAP.md)
 - [开源参考](docs/REFERENCES.md)
 - [版本日志](CHANGELOG.md)
 
 ## 发布
 
-main 与 PR 触发 GitHub Actions 构建；与 versionName 一致的 vX.Y.Z 标签触发正式签名发布。版本升级必须增加 versionCode。Release 提供 Notes.apk 与 Notes.apk.sha256；签名密钥只存放在仓库之外及 Actions Secrets 中，不接受签名变更。应用内检查更新仅打开官方发布页面，由 Android 系统安装器安装。
+main 与 PR 触发 GitHub Actions 构建。与 versionName 一致的 vX.Y.Z 标签触发正式签名发布。升级必须增加 versionCode，并沿用正式签名。发布密钥只存放在仓库之外及 Actions Secrets 中。Release 提供 `Notes.apk` 与 `Notes.apk.sha256`。应用内检查更新只打开官方发布页，由 Android 系统安装器安装。
 
-语雀接口依据：[官方 OpenAPI](https://github.com/yuque/yuque-open-cli/blob/main/spec/yuque-openapi.yaml)。
+接口参考 [语雀官方 OpenAPI](https://github.com/yuque/yuque-open-cli/blob/main/spec/yuque-openapi.yaml)。

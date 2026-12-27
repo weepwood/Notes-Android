@@ -42,12 +42,14 @@ internal object CreateReceipt {
         val levels=listOfNotNull(json,data,nested,data?.optJSONObject("note"),json.optJSONObject("note"))
         val ids=levels.flatMap { obj -> listOf("id","note_id","noteId").mapNotNull { id(obj.opt(it)) } }.distinct()
         val slugs=levels.flatMap { obj -> listOfNotNull(slug(obj.opt("slug")),urlSlug(obj.opt("note_url"))) }.distinct()
-        val success=levels.map { it.opt("success") }
         val info=shape(json)
-        if(success.any { it==false })
+        if(levels.any { it.has("success") && it.opt("success") != true })
             return UploadResult(UploadState.UNCERTAIN,httpCode=code,diagnostic=UploadDiagnostic.EXPLICIT_FAILURE,responseShape=info)
+        val invalidId = levels.any { part ->
+            listOf("id","note_id","noteId").any { key -> !part.isNull(key) && id(part.opt(key)) == null }
+        }
         // Conflicting identities never qualify, even if one is at the documented path.
-        if(ids.size>1 || slugs.size>1)
+        if(ids.size>1 || slugs.size>1 || (invalidId && (ids.isNotEmpty() || slugs.isNotEmpty())))
             return UploadResult(UploadState.UNCERTAIN,httpCode=code,diagnostic=UploadDiagnostic.CONFLICTING_RECEIPT,responseShape=info)
         val receipt=ids.singleOrNull()
         val receiptSlug=slugs.singleOrNull()
