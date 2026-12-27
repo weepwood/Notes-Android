@@ -14,6 +14,13 @@ class CaptureActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (state==null || state.getBoolean("routing")) {
+            val target=state?.getString("library") ?: GitLibraries(this).default()
+            if (target!=null) {
+                route(target,intent,state?.getString("routing_draft") ?: newGitId())
+                return
+            }
+        }
         DraftJournal.prepare(applicationContext)
         val root = FrameLayout(this).apply { setBackgroundColor(palette.card) }
         val panel = layoutInflater.inflate(R.layout.activity_capture,root,false) as CapturePanel
@@ -31,13 +38,16 @@ class CaptureActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        if (!::controller.isInitialized) return
         controller.activate(incoming,selection)
         selection = null
         incoming = null
     }
     override fun onStop() {
-        selection = controller.selection()
-        controller.deactivate()
+        if (::controller.isInitialized) {
+            selection = controller.selection()
+            controller.deactivate()
+        }
         super.onStop()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -57,11 +67,44 @@ class CaptureActivity : Activity() {
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val target=GitLibraries(this).default()
+        if (target!=null) {
+            route(target,intent,newGitId())
+            return
+        }
+        if (!::controller.isInitialized) { finish(); return }
         fromFeed = fromFeed || intent.getBooleanExtra("from_feed",false)
         setIntent(intent)
         sharedText(intent)?.let(controller::receive)
     }
+    private var routing: String? = null
+    private var routeDraft: String? = null
+    private fun route(target: String,source: Intent,id: String) {
+        routing=target
+        routeDraft=id
+        val shared=sharedText(source)
+        val edit=gitIntent(GitEditorActivity::class.java,target).putExtra(DRAFT_KEY,id)
+        if (shared.isNullOrBlank()) {
+            startActivity(edit); finish(); return
+        }
+        setIntent(source)
+        background(task={
+            GitStore(applicationContext,target).use { vault ->
+                vault.transaction {
+                    if (vault.draft(id)==null && vault.read(id)==null)
+                        vault.saveDraft(GitDraft(id,null,0,shared,System.currentTimeMillis()))
+                }
+            }
+        },failed={ message("分享尚未保存，请在来源应用重新分享"); finish() }) {
+            startActivity(edit)
+            finish()
+        }
+    }
     override fun onSaveInstanceState(out: Bundle) {
+        if (routing!=null) {
+            out.putBoolean("routing",true); out.putString("library",routing); out.putString("routing_draft",routeDraft)
+            super.onSaveInstanceState(out); return
+        }
         out.putBoolean("from_feed",fromFeed)
         (selection ?: controller.selection()).save(out)
         super.onSaveInstanceState(out)

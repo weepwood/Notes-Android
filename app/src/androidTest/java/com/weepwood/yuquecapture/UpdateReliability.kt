@@ -15,6 +15,10 @@ internal fun updateMetadata() {
     val response = text.byteInputStream().readJsonObject(text.length)
     check(UpdateChecker.parse("1.2.2",response) == ReleaseUpdate(tag,checkNotNull(UpdatePolicy.releaseUrl(tag))))
     check(UpdateChecker.parse("1.2.3",response) == null)
+    check(UpdateChecker.parse("1.2.3-dev",response)?.tag == tag)
+    check(UpdateChecker.parse("1.2.4-dev",response) == null)
+    val development = JSONObject(text).put("tag_name","v1.3.0-dev")
+    check(runCatching { UpdateChecker.parse("1.2.3-dev",development) }.isFailure)
     check(runCatching { text.byteInputStream().readJsonObject(text.length-1) }.isFailure)
     for (suffix in listOf("{}", "garbage", "\u0000")) {
         check(runCatching { (text + suffix).byteInputStream().readJsonObject(1024) }.isFailure)

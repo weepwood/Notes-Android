@@ -167,6 +167,81 @@ def smoke():
     print("PASS details across rotation, cancelled removal and explicit close", flush=True)
 
 
+def markdown_smoke():
+    """Use an offline library. This must never require credentials or touch a GitHub repository."""
+    def launch_app():
+        start("HistoryActivity", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER")
+
+    def active_editor(text=None, rotation=None):
+        return wait_node("Markdown input", lambda n: n["class"] == "android.widget.EditText"
+                         and n["enabled"] == "true" and n["focused"] == "true"
+                         and (text is None or n["text"] == text), rotation)
+
+    tap("更多选项")
+    tap("笔记库与 GitHub")
+    find("本机小记与语雀 · 默认")
+    tap("新建本机 Markdown 库")
+    find("本机 Markdown · 不联网")
+    tap("＋  写笔记")
+    active_editor()
+    shell("input", "text", "Note203")
+    active_editor("Note203")
+    shell("input", "keyevent", "DPAD_LEFT", "DPAD_LEFT")
+    rotate(1)
+    field = active_editor("Note203", rotation=1)
+    x, y, right, bottom = map(int, re.findall(r"\d+", field["bounds"]))
+    density = int(re.findall(r"\d+", shell("wm", "density"))[-1])
+    check(right > x and bottom-y >= 48*density/160, "Markdown editor not visible in landscape")
+    shell("input", "text", "a")
+    active_editor("Note2a03")
+    rotate(0)
+    active_editor("Note2a03", rotation=0)
+    tap("保存")
+    tap("Note2a03")
+    tap("编辑正文")
+    active_editor("Note2a03")
+    shell("input", "text", "new")
+    active_editor("Note2a03new")
+    tap("保存")
+    find("Note2a03new")
+    tap("返回")
+    find("Note2a03new")
+    print("PASS Markdown library, persisted edits, rotation and cursor", flush=True)
+    tap("搜索笔记")
+    active_editor()
+    shell("input", "text", "note2a")
+    find("Note2a03new")
+    rotate(1)
+    active_editor("note2a", rotation=1)
+    found = find("Note2a03new", rotation=1)
+    _, top, _, bottom = map(int, re.findall(r"\d+", found["bounds"]))
+    check(bottom-top > 20, "Markdown search results not visible with keyboard")
+    rotate(0)
+    active_editor("note2a", rotation=0)
+    tap("关闭搜索")
+    find("笔记分类")
+    print("PASS Markdown search results in landscape, query survived rotation", flush=True)
+
+    tap("切换笔记库")
+    tap("设为默认库")
+    tap("设为默认")
+    wait_node("default Markdown library", lambda n: "本机 Markdown · " in n["text"] and n["text"].endswith(" · 默认"))
+    shell("am", "force-stop", APP)
+    launch_app()
+    find("Note2a03new")
+    for action, extra, text in (("SEND", "TEXT", "Quartz806"), ("PROCESS_TEXT", "PROCESS_TEXT", "Oak389")):
+        start("CaptureActivity", "-a", "android.intent.action." + action, "-t", "text/plain",
+              "--es", "android.intent.extra." + extra, text)
+        active_editor(text)
+        tap("保存")
+        find(text)
+    tap("切换笔记库")
+    tap("打开小记")
+    find("InkZ430")
+    find("Orbit195\n\nPine201")
+    print("PASS explicit default, restart, isolated shares and return to Yuque", flush=True)
+
+
 def main():
     check(re.fullmatch(r"emulator-\d+", SERIAL), "Set ANDROID_SERIAL to a dedicated phone emulator")
     check(APK.is_file() and SDK.is_absolute(), "Set ANDROID_HOME and build :app:assembleDebug first")
@@ -183,6 +258,7 @@ def main():
     check(installed_hash() == digest, "Refusing to use an unexpected package")
     try:
         smoke()
+        markdown_smoke()
     finally:
         for name, value in old.items():
             setting(name, value)

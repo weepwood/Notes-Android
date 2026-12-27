@@ -39,7 +39,8 @@ private fun TextView.visibleLine(key: String, first: Int, scroll: Int): ReadingA
 
 /** Both the timeline and the offline search supply a full row, never a snippet. */
 internal fun Activity.showNoteDetail(
-    row: FeedRow, restore: ReadingAnchor? = null, onChanged: () -> Unit
+    row: FeedRow, restore: ReadingAnchor? = null, openDocument: ((String) -> Unit)? = null,
+    onChanged: () -> Unit
 ): ReadingDialog {
     val dialog = ReadingDialog(this)
     val anchor = restore?.forRow(row)
@@ -75,12 +76,12 @@ internal fun Activity.showNoteDetail(
         setPadding(0,0,0,dp(12))
     }
     fun bindText(view: TextView, section: FeedRow) {
-        view.text = section.styled(colors.dark) { url ->
+        view.text = section.styled(colors.dark,openDocument) { url ->
             AlertDialog.Builder(this).setTitle("打开链接？")
                 .setMessage(url).setNegativeButton("取消",null)
                 .setPositiveButton("打开") { _,_ -> openNoteLink(url) }.showFor(this)
         }
-        view.movementMethod = if (section.marks.any { it.kind == "link" })
+        view.movementMethod = if (section.marks.any { it.kind == "link" || it.kind=="git-note" })
             LinkMovementMethod.getInstance() else ArrowKeyMovementMethod.getInstance()
     }
     fun reader() = TextView(this).apply {
@@ -252,7 +253,7 @@ private fun View.onFirstLayout(action: () -> Unit) {
     })
 }
 
-private fun Activity.openNoteLink(url: String) {
+internal fun Activity.openNoteLink(url: String) {
     runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
         .onFailure { Toast.makeText(this,"无法打开链接",Toast.LENGTH_SHORT).show() }
 }

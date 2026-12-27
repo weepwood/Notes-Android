@@ -17,6 +17,7 @@ import android.widget.TextView
 
 /** User-selected files only. This screen never contacts Yuque or schedules uploads. */
 class ArchiveActivity : Activity() {
+    private val gitLibrary by lazy { intent.getStringExtra(LIBRARY) }
     private lateinit var status: TextView
     private lateinit var exportButton: Button
     private lateinit var importButton: Button
@@ -40,7 +41,7 @@ class ArchiveActivity : Activity() {
         }
         setContentView(root)
         insets(root, 0)
-        root.addView(pageHeader("备份与恢复"))
+        root.addView(pageHeader(if (gitLibrary==null) "备份与恢复" else "Markdown 备份"))
         val body = column()
         root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         status = label("", 14f).apply {
@@ -50,21 +51,27 @@ class ArchiveActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         body.addView(status)
-        body.addView(label("导出本地小记、已移除的原文、草稿和暂存分享。备份不含语雀凭据、云端缓存和同步诊断。请妥善保管口令，遗忘后无法找回。", 14f).apply {
+        body.addView(label(if (gitLibrary!=null) "仅备份当前 Markdown 库。含文件、草稿、已删除原文和冲突版本，不含账号凭据。恢复仅放入本机恢复区，不会上传。请妥善保管口令。" else "导出本地小记、已移除的原文、草稿和暂存分享。备份不含语雀凭据、云端缓存和同步诊断。请妥善保管口令，遗忘后无法找回。", 14f).apply {
             setTextColor(palette.text)
         })
         exportButton = designAction("导出加密备份", true) {
-            work("正在读取本地记录…", "无法读取本地数据，请检查可用空间后重试。", {
-                val rows = LocalArchiveRepository.snapshot(applicationContext)
-                rows to BackupCodec.layout(rows).version
-            }) { (records,version) ->
-                showStatus("已生成预览，尚未导出")
-                val format = if (version == 2) "\n\n含超长正文，将使用 v2 格式。恢复时需使用支持 v2 的版本。" else ""
-                AlertDialog.Builder(this).setTitle("预览导出")
-                    .setMessage(inventory(records) + format + "\n\n只导出此刻的快照，之后的修改不会写入本次备份。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("设置口令") { _, _ -> encryptSnapshot(records) }
-                    .showFor(this)
+            val id=gitLibrary
+            if (id==null) prepareExport(null)
+            else work("正在检查笔记库…","无法读取笔记库，请检查存储空间。",{
+                GitArchive.parts(applicationContext,id)
+            }) { parts ->
+                when (parts.size) {
+                    0 -> showStatus("当前库还没有可备份的内容")
+                    1 -> prepareExport(parts.single())
+                    else -> {
+                        showStatus("此库需分 ${parts.size} 卷保存。请依次导出，期间避免修改或同步。恢复时逐卷导入。")
+                        AlertDialog.Builder(this).setTitle("选择本次导出的分卷")
+                            .setItems(parts.map {
+                                "第 ${it.number} 卷 · ${it.entries.size} 份 · 约 ${(it.bytes+1023)/1024} KiB"
+                            }.toTypedArray()) { _,index -> prepareExport(parts[index]) }
+                            .setNegativeButton("取消",null).showFor(this)
+                    }
+                }
             }
         }
         importButton = designAction("选择备份文件", false) {
@@ -77,7 +84,7 @@ class ArchiveActivity : Activity() {
         }
         body.addView(exportButton, actionBlock())
         body.addView(importButton, actionBlock())
-        body.addView(label("恢复前可预览，新增内容只保存在本机。备份上限为 10,000 条，正文与元数据合计 8 MiB（按 UTF-8 计算）。",13f).apply {
+        body.addView(label("恢复前可预览，新增内容只保存在本机。每个备份文件上限为 10,000 条，正文与元数据合计 8 MiB（按 UTF-8 计算）。",13f).apply {
             setTextColor(palette.muted)
         })
         observe(if (retained != null) retained.receipt else ArchiveReceipt.interrupted(state?.getString(PENDING_WRITE)))
@@ -119,6 +126,7 @@ class ArchiveActivity : Activity() {
     }
 
     private fun inventory(records: List<BackupRecord>): String {
+        if (gitLibrary!=null) return "共 ${records.size} 份 Markdown 内容，含 ${records.count { it.state=="draft" }} 份草稿。相同路径与内容只保留一份。"
         val counts = records.groupingBy { it.state }.eachCount()
         fun count(state: String) = counts[state] ?: 0
         return buildString {
@@ -129,7 +137,25 @@ class ArchiveActivity : Activity() {
         }
     }
 
-    private fun encryptSnapshot(records: List<BackupRecord>) {
+    private fun prepareExport(part: GitArchive.Part?) {
+        work("正在读取本地记录…","无法读取本地数据，请检查可用空间后重试。",{
+            val rows=gitLibrary?.let { GitArchive.export(applicationContext,it,part) }
+                ?: LocalArchiveRepository.snapshot(applicationContext)
+            rows to BackupCodec.layout(rows).version
+        }) { (records,version) ->
+            showStatus("已生成预览，尚未导出")
+            val format=if (version==2) "\n\n含超长正文，将使用 v2 格式。恢复时需使用支持 v2 的版本。" else ""
+            val volume=if (part!=null && part.total>1) "第 ${part.number} / ${part.total} 卷，仅含部分内容。请依次保存所有分卷。\n\n" else ""
+            val suffix=if (part!=null && part.total>1) "-${part.number}of${part.total}" else ""
+            AlertDialog.Builder(this).setTitle("预览导出")
+                .setMessage(volume+inventory(records)+format+"\n\n只导出此刻的快照，之后的修改不会写入本次备份。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("设置口令") { _,_ -> encryptSnapshot(records,suffix) }
+                .showFor(this)
+        }
+    }
+
+    private fun encryptSnapshot(records: List<BackupRecord>, suffix: String) {
         askPassword("设置备份口令", confirm = true) { pass ->
             work("正在加密…", "无法加密，请重新导出。", {
                 try { BackupCodec.encrypt(records, pass) } finally { pass.fill('\u0000') }
@@ -138,7 +164,7 @@ class ArchiveActivity : Activity() {
                 openDocument(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     type = "application/octet-stream"
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    putExtra(Intent.EXTRA_TITLE, "Notes-${java.time.LocalDate.now()}.notesbackup")
+                    putExtra(Intent.EXTRA_TITLE, "Notes-${java.time.LocalDate.now()}$suffix.notesbackup")
                 }, SAVE)
             }
         }
@@ -226,13 +252,20 @@ class ArchiveActivity : Activity() {
                     val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { BackupCodec.read(it) }
                     try { BackupCodec.decrypt(bytes, pass) } finally { bytes.fill(0) }
                 } finally { pass.fill('\u0000') }
-                records to LocalArchiveRepository.preview(applicationContext, records)
+                val target = gitLibrary
+                val plan = if (target!=null) GitArchive.preview(applicationContext,target,records)
+                else {
+                    if (records.any(GitArchive::belongs)) throw ArchiveProblem("请从对应 Markdown 笔记库的备份与恢复入口导入。")
+                    LocalArchiveRepository.preview(applicationContext, records)
+                }
+                records to plan
             }) { (records, plan) ->
                 val hidden = plan.additions.count { it.hidden }
                 showStatus("已校验，尚未恢复")
                 AlertDialog.Builder(this)
                     .setTitle("预览恢复")
-                    .setMessage(inventory(records) + "\n\n" +
+                    .setMessage(if (gitLibrary!=null) inventory(records) + "\n将新增 ${plan.additions.size} 份到本机恢复区，跳过 ${plan.existing} 份已有内容。不覆盖笔记或安排上传。"
+                        else inventory(records) + "\n\n" +
                         "将新增 ${plan.additions.size - hidden} 条可见记录、${hidden} 条隐藏记录，跳过重复 ${plan.existing} 条。" +
                         "新增中有 ${plan.conflictsKept} 条同 ID 冲突，已按另存副本计算。\n\n" +
                         "仅恢复到本地，不覆盖原文或当前草稿，不安排上传。已有同步队列不变。")
@@ -240,8 +273,10 @@ class ArchiveActivity : Activity() {
                     .setPositiveButton("恢复到本地") { _, _ ->
                         val app = applicationContext
                         write(ArchiveWrite.RESTORE) {
-                            val summary = LocalArchiveRepository.restore(app, records, plan)
-                            app.getString(R.string.backup_import_result, summary.inserted, summary.existing, summary.conflictsKept)
+                            val summary = gitLibrary?.let { GitArchive.restore(app,it,records,plan) }
+                                ?: LocalArchiveRepository.restore(app, records, plan)
+                            if (gitLibrary!=null) "恢复区新增 ${summary.inserted} 份，已有 ${summary.existing} 份，未发布"
+                            else app.getString(R.string.backup_import_result, summary.inserted, summary.existing, summary.conflictsKept)
                         }
                     }.showFor(this)
             }

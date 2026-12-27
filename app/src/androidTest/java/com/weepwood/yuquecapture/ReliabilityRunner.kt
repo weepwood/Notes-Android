@@ -32,10 +32,14 @@ private class FixtureContext(base: Context) : ContextWrapper(base) {
 /** Synthetic fixtures only. Never targets the production package or connects to Yuque. */
 class ReliabilityRunner : Instrumentation() {
     private var interruption: String? = null
+    private var localIssuer: Bundle? = null
+    private var scale = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         interruption = arguments?.getString("interruption")
+        scale = arguments?.getString("markdown-scale")=="yes"
+        if (arguments?.containsKey("oauth-port")==true) localIssuer=arguments
         start()
     }
     override fun onStart() {
@@ -46,6 +50,28 @@ class ReliabilityRunner : Instrumentation() {
             return
         }
         val ctx = FixtureContext(targetContext)
+        if (scale) {
+            val result=runCatching {
+                gitScale(ctx) { message -> sendStatus(1,Bundle().apply { putString("stream",message) }) }
+            }
+            val error=result.exceptionOrNull()
+            val location=error?.stackTrace?.firstOrNull { it.className.startsWith("com.weepwood.") }
+            report.putString("stream",if (error==null) "PASS markdown-scale" else
+                "FAIL markdown-scale ${error.javaClass.simpleName} at $location")
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
+            return
+        }
+        localIssuer?.let { options ->
+            val result = runCatching {
+                testBroker(ctx,options.getString("oauth-port")!!.toInt(),options.getString("oauth-cert")!!)
+            }
+            val error = result.exceptionOrNull()
+            val location = error?.stackTrace?.firstOrNull { it.className.startsWith("com.weepwood.") }
+            report.putString("stream",if (error==null) "PASS oauth-loopback" else
+                "FAIL oauth-loopback ${error.javaClass.simpleName} at $location")
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,report)
+            return
+        }
         interruption?.let { phase ->
             val result = runCatching {
                 if (phase.startsWith("recover-")) {
@@ -112,7 +138,7 @@ class ReliabilityRunner : Instrumentation() {
             "backup-capacity" to { archiveCapacity(ctx) },
             "backup-restore-local-only" to { restoreLocalOnly(ctx) },
             "backup-transaction-rolls-back" to { restoreRollsBack() }
-        )
+        ) + githubChecks(ctx)
         val messages = mutableListOf<String>()
         var failed = 0
         for((name,test) in tests) {

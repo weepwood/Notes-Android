@@ -15,6 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test GitHub login broker locally
+        run: node --test auth-service/*.test.mjs
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -35,7 +40,10 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$TAG" = "v$version"
       - name: Build and test
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:lintDebug :app:assembleDebugAndroidTest
+        env:
+          ORG_GRADLE_PROJECT_notesAuthHost: ${{ vars.NOTES_AUTH_HOST }}
+          ORG_GRADLE_PROJECT_notesAppSlug: ${{ vars.NOTES_APP_SLUG }}
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleRelease :app:lintDebug :app:lintRelease :app:assembleDebugAndroidTest
       - name: Upload test and lint diagnostics
         if: always()
         uses: actions/upload-artifact@v4

@@ -67,6 +67,9 @@ class SettingsActivity : Activity() {
             addView(body,FrameLayout.LayoutParams(-1,-2))
         },LinearLayout.LayoutParams(-1,0,1f))
 
+        body.addBlock(designAction("笔记库与 GitHub",false) {
+            startActivity(Intent(this,GitLibrariesActivity::class.java))
+        },4)
         val account = section(body,"账户")
         account.addView(textLabel("语雀",18f,bold=true))
         connectionStatus = textLabel("正在读取连接配置…",14f,true)
@@ -137,7 +140,8 @@ class SettingsActivity : Activity() {
         about.addView(textLabel("Notes · 小记",18f,bold=true))
         val version = packageManager.getPackageInfo(packageName,0).versionName ?: "0.0.0"
         about.addBlock(textLabel("当前版本 v$version",14f,true),6)
-        val updateStatus = textLabel("从 GitHub 官方发布检查更新",13f,true)
+        val updateStatus = textLabel(if (BuildConfig.DEBUG) "检查 GitHub 正式版。内测版与正式版分开安装，笔记互不共享。"
+            else "从 GitHub 官方发布检查更新",13f,true)
         about.addBlock(updateStatus,8)
         lateinit var update: Button
         update = designAction("检查更新",false) {
@@ -151,13 +155,16 @@ class SettingsActivity : Activity() {
                     if (result.isFailure) updateStatus.text = "检查更新失败，请检查网络后重试"
                     else {
                         val release = result.getOrNull()
-                        if (release == null) updateStatus.text = "当前已是最新版本"
+                        if (release == null) updateStatus.text =
+                            if (version.endsWith("-dev")) "暂无更新的正式版本" else "当前已是最新版本"
                         else {
                             val available = getString(R.string.update_available,release.tag)
                             updateStatus.text = available
                             AlertDialog.Builder(this)
                                 .setTitle(available)
-                                .setMessage("打开官方 GitHub Release 页面，下载 Notes.apk 后通过 Android 系统安装器更新。")
+                                .setMessage(if (BuildConfig.DEBUG)
+                                    "Notes.apk 是正式版，和本内测版分开安装。安装后不会自动带入这里的笔记，请先备份未同步内容。"
+                                else "打开官方 GitHub Release 页面，下载 Notes.apk 后通过 Android 系统安装器更新。")
                                 .setNegativeButton("稍后",null)
                                 .setPositiveButton("查看发布") { _,_ ->
                                     runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(release.url))) }

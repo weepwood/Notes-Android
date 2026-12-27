@@ -29,6 +29,7 @@ for source in SyncPolicy SyncDrain SyncOverview UpdatePolicy AccountPolicy NoteT
               DraftState NoteChanges RemotePresence FeedModel SheetDrag BackupCodec ArchiveWrite FeedPullGesture; do
     set -- "$@" "$main/$source.kt"
 done
+set -- "$@" "$main/github/GitMarkdown.kt" "$main/github/GitPlan.kt" "$main/github/GitReading.kt"
 java -cp "$gd/lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
     -jvm-target 17 -classpath "$cp" -d "$tmp/core.jar" "$@" "$tests"/*.kt
 # Keep test discovery aligned with Gradle as more policy test files are added.
