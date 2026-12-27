@@ -1,19 +1,19 @@
 # Notes · 小记
 
-本地优先的 Android 笔记应用。原有语雀小记继续独立运行，开发版新增离线 Markdown 笔记库和 GitHub 个人私有仓库双向同步。
+本地优先的 Android 笔记应用。原有语雀小记继续独立运行，v0.4.0 新增离线 Markdown 笔记库和 GitHub 个人私有仓库双向同步。
 
 [![Android CI](https://github.com/weepwood/Notes-Android/actions/workflows/android.yml/badge.svg)](https://github.com/weepwood/Notes-Android/actions/workflows/android.yml)
 [![GitHub Release](https://img.shields.io/github/v/release/weepwood/Notes-Android)](https://github.com/weepwood/Notes-Android/releases/latest)
 
 **[下载正式 APK](https://github.com/weepwood/Notes-Android/releases/latest)** · Android 10 (API 29) 及以上
 
-> **v0.3.0 升级提示**　请先另存重要的未同步原文，再用正式 APK 覆盖安装，保留原有数据。首次启动会将本地数据库升级至 v10，无法直接降级。详见[版本日志](CHANGELOG.md)。
+> **v0.4.0 升级提示**　先备份未同步原文，再用正式 APK 覆盖安装。从 v0.3.0 升级时，原语雀账号、草稿与待发队列全部保留，本地数据库仍为 v10。更早版本首次升级至 v10 后无法直接降级。详见[版本日志](CHANGELOG.md)。
 
-## GitHub 与 Markdown 内测
+## 使用 Markdown 与 GitHub
 
-**开发版 v0.4.0-dev 尚未发布。** 上方正式 APK 沿用原有功能。开发版打开「更多选项 → 笔记库与 GitHub」，先新建本机 Markdown 库即可试写。设置默认库前，快捷记录仍归原有小记。
+打开「更多选项 → 笔记库与 GitHub」，先新建本机 Markdown 库即可离线试写。设置默认库前，快捷记录仍归原有小记。
 
-- 使用个人专用私有仓库，添加 README 初始化。可通过已配置的 GitHub App 登录，或手动使用仅授权该仓库的细粒度令牌。默认构建未接入公网授权服务。
+- **v0.4.0 用细粒度个人令牌试用 GitHub 同步，网页登录尚未开通。** 请用个人专用私有仓库，添加 README 初始化。令牌仅授权这一个仓库，选择 Contents 读写、Metadata 只读。先用非敏感样例试用。
 - 手机可离线保存，联网后按批次同步到默认分支的 `notes/`。电脑和 GitHub 网页可以直接编辑普通 Markdown。遇到冲突可对照、另存或手动合并，恢复历史会追加新的修改。
 - 原小记和语雀待发队列不会自动上传到 GitHub。手动复制前核对目标。GitHub 私有库中的正文和 Git 历史可由获权用户和应用读取。
 

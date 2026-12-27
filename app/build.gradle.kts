@@ -19,7 +19,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = 17
-        versionName = "0.4.0-dev"
+        versionName = "0.4.0"
         buildConfigField("String", "NOTES_AUTH_HOST", "\"$notesAuthHost\"")
         buildConfigField("String", "NOTES_APP_SLUG", "\"$notesAppSlug\"")
         manifestPlaceholders["notesAuthHost"] = notesAuthHost

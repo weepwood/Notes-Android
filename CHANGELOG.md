@@ -1,12 +1,22 @@
 # 版本日志
 
-## v0.4.0-dev · 开发中，尚未发布
+## v0.4.0 · 2026-12-27
 
-- 新增「笔记库与 GitHub」。支持纯本机 Markdown、个人私有仓库和原语雀小记。默认库需主动选择，已有内容只按勾选复制。
-- 增加 GitHub App 登录、App Link 返回、验证码和令牌续期，配套[可独立部署的服务](auth-service/README.md)。默认 APK 未配置网页登录，可手动输入细粒度令牌。
-- 支持正文编辑、草稿、离线分享、库内搜索、相对 Markdown 链接、条件批量提交、分段拉取、冲突处理、单篇历史与加密分卷备份。未知提交先核对，不自动重发。
-- 修复开发版检查更新时遗漏同版本正式发布的问题。内测包和正式包独立安装，数据不会自动互通。
-- 原有 `capture.db` 保持 v10，Markdown 分库使用独立数据库和密钥。开发版 versionCode 17，最低仍为 Android 10。使用前阅读[隐私、容量和恢复说明](docs/GITHUB_SYNC.md)。
+下载 **Notes.apk**，支持 Android 10 及以上，versionCode 17。升级前请备份未同步内容，保留原应用并直接覆盖安装。从 v0.3.0 升级会保留语雀小记、草稿、账号和待发队列。Notes Test 是独立的调试应用，数据不会自动转入正式版。
+
+### 新增笔记库
+
+- 打开「更多选项 → 笔记库与 GitHub」，可以离线创建 Markdown 笔记库，也可以连接本人名下的专用 GitHub 私有仓库。初始默认入口仍是语雀小记。已有笔记只有主动勾选并确认后才会复制。
+- 本机先保存，联网后按批次双向同步默认分支的 `notes/` 目录。可以在电脑、GitHub 网页或其他 Markdown 工具中编辑。支持库内搜索、相对链接、分享和加密分卷备份。
+- 遇到多端修改可对照、保留两份或手动合并。恢复历史版本会追加提交。提交结果不明时先核对，不自动重发。
+
+### GitHub 同步试用说明
+
+**本版使用细粒度个人令牌连接，暂未开通 GitHub 网页登录。** 请选择已添加 README 的个人私有仓库，只给该仓库 Contents 读写和 Metadata 只读权限。请先用非敏感样例试用。仓库中的 Markdown 正文和提交历史对获权人员可读，目前不同步图片或附件。
+
+已用合成笔记验证私有仓库往返与合并。正式包使用真实个人令牌直连、真机后台调度和 GitHub App 在线授权仍待专项验收。请勿在 Issue 或聊天中发送令牌、验证码、笔记正文或备份文件。
+
+[使用指南与同步限制](https://github.com/weepwood/Notes-Android/blob/v0.4.0/docs/GITHUB_SYNC.md) · [自托管授权服务](https://github.com/weepwood/Notes-Android/blob/v0.4.0/auth-service/README.md) · [问题跟踪](https://github.com/weepwood/Notes-Android/issues)
 
 ## v0.3.0 · 2026-12-27
 
