@@ -13,6 +13,16 @@ class UpdatePolicyTest {
         assertFalse(UpdatePolicy.isNewer("1.2.3","v1.2.3"))
         assertFalse(UpdatePolicy.isNewer("1.2.3","v1.1.99"))
     }
+    @Test fun developmentBuildOnlyAcceptsStableReleases() {
+        assertTrue(UpdatePolicy.isNewer("0.4.0-dev","v0.4.0"))
+        assertTrue(UpdatePolicy.isNewer("0.4.0-dev","v0.4.1"))
+        assertFalse(UpdatePolicy.isNewer("0.4.0-dev","v0.3.9"))
+        assertFalse(UpdatePolicy.isNewer("0.4.0-dev","v0.5.0-dev"))
+        assertFalse(UpdatePolicy.isNewer("0.4.0-dev-dev","v0.5.0"))
+        assertFalse(UpdatePolicy.isNewer("0.4.0-beta","v0.5.0"))
+        assertNull(UpdatePolicy.releaseUrl("v0.4.0-dev"))
+        assertNull(UpdatePolicy.assetUrl("v0.5.0-dev"))
+    }
     @Test fun invalidAndPrerelease() {
         listOf("v1.0","v1.0.0-beta","v01.0.0","v999999999999.0.0","../v2.0.0").forEach {
             assertFalse(UpdatePolicy.isNewer("0.1.0",it))

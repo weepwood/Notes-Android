@@ -20,6 +20,21 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
+        <activity android:name=".GitLibrariesActivity" android:exported="false"/>
+        <activity android:name=".GitHomeActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".GitEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".GitDetailActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".GitSettingsActivity" android:exported="false"/>
+        <activity android:name=".GitHistoryActivity" android:exported="false"/>
+        <activity android:name=".GitConnectActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".GitCallbackActivity" android:exported="true" android:enabled="${notesLoginEnabled}" android:noHistory="true" android:excludeFromRecents="true">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="${notesAuthHost}" android:path="/android/complete"/>
+            </intent-filter>
+        </activity>
         <activity android:name=".ReconcileActivity" android:exported="false"/>
         <activity android:name=".SearchActivity" android:exported="false" android:windowSoftInputMode="adjustResize|stateVisible"/>
         <activity android:name=".SettingsActivity" android:exported="false"/>

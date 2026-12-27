@@ -65,6 +65,13 @@ class HistoryActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (state==null && intent.action==Intent.ACTION_MAIN) {
+            GitLibraries(this).default()?.let {
+                showLibrary(it)
+                finish()
+                return
+            }
+        }
         root = FrameLayout(this).apply { setBackgroundColor(backgroundColor) }
         setContentView(root)
         insets(root,0)
@@ -111,9 +118,11 @@ class HistoryActivity : Activity() {
             setOnClickListener { anchor ->
                 PopupMenu(this@HistoryActivity,anchor).apply {
                     menu.add("刷新").isEnabled = !loading
+                    menu.add("笔记库与 GitHub")
                     menu.add("设置")
                     setOnMenuItemClickListener { item ->
                         if (item.title == "刷新") refresh()
+                        else if (item.title == "笔记库与 GitHub") startActivity(Intent(this@HistoryActivity,GitLibrariesActivity::class.java))
                         else {
                             startActivity(Intent(this@HistoryActivity,SettingsActivity::class.java))
                         }
@@ -200,8 +209,17 @@ class HistoryActivity : Activity() {
         root.postDelayed({ schedulerIo.execute { runCatching { SyncWorker.schedule(applicationContext) } } },700)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action==Intent.ACTION_MAIN) GitLibraries(this).default()?.let {
+            showLibrary(it)
+            finish()
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        if (!::root.isInitialized) return
         observingNotes = true
         noteChanges.add(noteListener)
         readDraftAction()
@@ -219,6 +237,7 @@ class HistoryActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (!::root.isInitialized) return
         if (suspendedEditor != null) root.post {
             if (!observingNotes || isFinishing || isDestroyed) return@post
             val selection = suspendedEditor ?: return@post
@@ -234,6 +253,7 @@ class HistoryActivity : Activity() {
         RetainedFeed(cloudRows.values.toList(),sentTimes.toMap(),detail?.retain() ?: restoreReading)
 
     override fun onSaveInstanceState(out: Bundle) {
+        if (!::root.isInitialized) { super.onSaveInstanceState(out); return }
         (captureSheet?.currentSelection() ?: suspendedEditor)?.save(out)
         (restoreAnchor ?: viewport())?.let { anchor ->
             out.putString("feed_key",anchor.key)

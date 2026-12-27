@@ -8,7 +8,7 @@ import android.text.style.*
 import android.view.View
 
 /** Native spans only. Links never launch automatically; the detail page asks for confirmation. */
-internal fun FeedRow.styled(dark: Boolean, openLink: ((String) -> Unit)? = null): CharSequence {
+internal fun FeedRow.styled(dark: Boolean, openNote: ((String) -> Unit)? = null, openLink: ((String) -> Unit)? = null): CharSequence {
     if (marks.isEmpty()) return body
     val result = SpannableString(body)
     val accent = if (dark) 0xff83c6a0.toInt() else 0xff287a55.toInt()
@@ -27,6 +27,13 @@ internal fun FeedRow.styled(dark: Boolean, openLink: ((String) -> Unit)? = null)
         "code" -> { add(TypefaceSpan("monospace"),mark); add(BackgroundColorSpan(if(dark) 0xff303a32.toInt() else 0xffe8eee9.toInt()),mark) }
         "placeholder" -> add(ForegroundColorSpan(subtle),mark)
         "match" -> add(BackgroundColorSpan(if (dark) 0xff365a43.toInt() else 0xffccecd7.toInt()),mark)
+        "git-note" -> {
+            if (openNote==null) { add(ForegroundColorSpan(accent),mark); add(UnderlineSpan(),mark) }
+            else add(object : ClickableSpan() {
+                override fun onClick(widget: View) = openNote(mark.target)
+                override fun updateDrawState(ds: TextPaint) { ds.color=accent; ds.isUnderlineText=true }
+            },mark)
+        }
         "link" -> NoteText.safeLink(mark.target)?.let { url ->
             if (openLink == null) { add(ForegroundColorSpan(accent),mark); add(UnderlineSpan(),mark) }
             else add(object : ClickableSpan() {

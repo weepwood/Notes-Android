@@ -8,10 +8,11 @@ object UpdatePolicy {
         pattern.matchEntire(version)?.groupValues?.drop(1)?.map { it.toInt() }
 
     fun isNewer(current: String, remote: String): Boolean {
-        val a = parts(current) ?: return false
+        // Only the installed build may have our local development suffix.
+        val a = parts(current.removeSuffix("-dev")) ?: return false
         val b = parts(remote) ?: return false
         for (i in 0..2) if (a[i] != b[i]) return b[i] > a[i]
-        return false
+        return current.endsWith("-dev")
     }
 
     fun releaseUrl(tag: String): String? =

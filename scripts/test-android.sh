@@ -25,7 +25,7 @@ grep -q 'INSTRUMENTATION_CODE: -1' "$tmp/suite"
 grep -q 'Reliability: .* passed' "$tmp/suite"
 
 # Never guess whether the request was sent based on a sleep duration.
-for phase in commit claim post; do
+for phase in commit claim post git-draft git-commit git-post git-unknown; do
     device_adb shell am instrument -w -r -e interruption "$phase" "$runner" >"$tmp/$phase" 2>&1 &
     pid=$!
     i=0
@@ -45,3 +45,10 @@ for phase in commit claim post; do
     grep -q "PASS recover-$phase" "$tmp/recover"
     grep -q 'INSTRUMENTATION_CODE: -1' "$tmp/recover"
 done
+
+if [ "${NOTES_GITHUB_SCALE:-0}" = 1 ]; then
+    device_adb shell am instrument -w -r -e markdown-scale yes "$runner" > "$tmp/scale"
+    cat "$tmp/scale"
+    grep -q 'PASS markdown-scale' "$tmp/scale"
+    grep -q 'INSTRUMENTATION_CODE: -1' "$tmp/scale"
+fi

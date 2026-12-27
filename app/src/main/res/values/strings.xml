@@ -18,4 +18,8 @@
     <string name="review_count">查看待核对记录（%1$d）</string>
     <string name="removed_count">已移除的本地记录（%1$d）</string>
     <string name="last_upload">上次上传成功 %1$s</string>
+    <string name="md_merge_target">以本机正文为起点 · %1$s</string>
+    <string name="md_editing">编辑中 · %1$d 字符</string>
+    <string name="md_drafted">已存本机草稿 · %1$d 字符</string>
+    <string name="md_status">%1$s · %2$s</string>
 </resources>
